@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 7: parser, piece 4 - expressions (recursive descent) and if/else. */
+   Step 8: parser, piece 5 - the run line (strings, repeat, more than one line). */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -9,6 +9,7 @@
 #define MAX_TOKENS 5000
 #define MAX_TEXT   64
 #define MAX_REGS   20
+#define MAX_INPUTS 10000
 
 /* the kinds of tokens */
 typedef enum {
@@ -625,6 +626,128 @@ int parseOn(void) {
     return expectEndOfLine();
 }
 
+/* ---------------- RUN LINE ---------------- */
+
+char runInputs[MAX_INPUTS];  /* all the input letters of the run line, in order */
+int runLength = 0;           /* how many letters */
+int runLine = 0;             /* line of the run line (0 = there is no run line) */
+
+int parseItems(int insideRepeat);   /* declared here because parseRepeat uses it */
+
+/* "letters" - adds each letter to runInputs */
+int parseString(void) {
+    int line = tokens[pos].line;
+    const char *s = tokens[pos].text;
+    if (s[0] == '\0') {
+        printf("error: line %d: empty string in the run line\n", line);
+        return 1;
+    }
+    for (int k = 0; s[k] != '\0'; k++) {
+        if (!islower(s[k])) {
+            printf("error: line %d: '%c' in the run line is not a lowercase letter\n", line, s[k]);
+            return 1;
+        }
+        if (runLength >= MAX_INPUTS - 1) {
+            printf("error: line %d: the run line is too long\n", line);
+            return 1;
+        }
+        runInputs[runLength] = s[k];
+        runLength++;
+    }
+    pos++;                                       /* skip the string */
+    return 0;
+}
+
+/* repeat N { items } - reads the items once, then copies them N-1 more times */
+int parseRepeat(void) {
+    int line = tokens[pos].line;
+    pos++;                                       /* skip "repeat" */
+    if (tokens[pos].type != TOK_NUMBER) {
+        printf("error: line %d: expected a number after 'repeat' but found '%s'\n", line, describe());
+        return 1;
+    }
+    int times = atoi(tokens[pos].text);
+    pos++;                                       /* skip the number */
+    if (!isSymbol("{")) {
+        printf("error: line %d: expected '{' after 'repeat %d' but found '%s'\n", line, times, describe());
+        return 1;
+    }
+    pos++;                                       /* skip { */
+
+    int start = runLength;                       /* where the repeated part starts */
+    if (parseItems(1)) return 1;                 /* the items inside: recursion! */
+    int length = runLength - start;              /* how many letters are inside */
+
+    if (times == 0) {
+        runLength = start;                       /* repeat 0 times: take them out again */
+    }
+    for (int k = 1; k < times; k++) {            /* copy them times-1 more times */
+        for (int j = 0; j < length; j++) {
+            if (runLength >= MAX_INPUTS - 1) {
+                printf("error: line %d: the run line is too long\n", line);
+                return 1;
+            }
+            runInputs[runLength] = runInputs[start + j];
+            runLength++;
+        }
+    }
+    return 0;
+}
+
+/* one or more items (strings or repeats). They can go onto the next lines.
+   insideRepeat = 1 means we are inside repeat { }, so we stop at } */
+int parseItems(int insideRepeat) {
+    int count = 0;                               /* how many items we read */
+    while (1) {
+        int save = pos;
+        skipNewlines();                          /* the items can continue on the next line */
+        if (tokens[pos].type == TOK_STRING) {
+            if (parseString()) return 1;
+        }
+        else if (isWord("repeat")) {
+            if (parseRepeat()) return 1;
+        }
+        else if (insideRepeat && isSymbol("}")) {
+            if (count == 0) {
+                printf("error: line %d: empty repeat\n", tokens[pos].line);
+                return 1;
+            }
+            pos++;                               /* skip } */
+            return 0;
+        }
+        else if (insideRepeat) {
+            printf("error: line %d: expected a string, 'repeat' or '}' but found '%s'\n",
+                   tokens[pos].line, describe());
+            return 1;
+        }
+        else {
+            pos = save;                          /* not an item: the run line is over */
+            if (count == 0) {
+                printf("error: line %d: expected a string or 'repeat' after 'run' but found '%s'\n",
+                       tokens[pos].line, describe());
+                return 1;
+            }
+            return 0;
+        }
+        count++;
+    }
+}
+
+/* run items... */
+int parseRun(void) {
+    int line = tokens[pos].line;
+    if (runLine != 0) {
+        printf("error: line %d: there is already a run line (on line %d)\n", line, runLine);
+        return 1;
+    }
+    runLine = line;
+    pos++;                                       /* skip "run" */
+    if (parseItems(0)) return 1;
+    runInputs[runLength] = '\0';                 /* end marker, so we can print it */
+    printf("run %s\n", runInputs);
+    return expectEndOfLine();
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -669,8 +792,7 @@ int main(int argc, char *argv[]) {
             if (parseOn()) return 1;
         }
         else if (isWord("run")) {
-            printf("(the run line is not done yet)\n");   /* comes in a later piece */
-            break;
+            if (parseRun()) return 1;
         }
         else {
             printf("error: line %d: expected 'reg', 'on' or 'run' but found '%s'\n",
