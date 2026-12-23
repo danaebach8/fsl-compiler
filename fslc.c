@@ -1,8 +1,8 @@
 /* fslc.c - the FSL compiler.
-   Step 3: the scanner saves the tokens in a list (array) so the parser can read them. */
+   Step 4: parser, piece 1 - helper functions and the "machine NAME" line. */
 
 #include <stdio.h>
-#include <string.h>    /* strncpy */
+#include <string.h>    /* strncpy, strcmp, strcpy */
 #include <ctype.h>     /* isalpha, isdigit, isalnum */
 
 #define MAX_TOKENS 5000
@@ -127,6 +127,65 @@ void printTokens(void) {
     }
 }
 
+/* ---------------- PARSER ---------------- */
+
+int pos = 0;                 /* which token the parser is looking at */
+char machineName[MAX_TEXT];  /* the name after "machine" */
+
+/* describes the current token for error messages */
+const char *describe(void) {
+    if (tokens[pos].type == TOK_NEWLINE) return "end of line";
+    if (tokens[pos].type == TOK_END)     return "end of file";
+    return tokens[pos].text;
+}
+
+/* is the current token this word? (1 = yes, 0 = no) */
+int isWord(const char *w) {
+    return tokens[pos].type == TOK_WORD && strcmp(tokens[pos].text, w) == 0;
+}
+
+/* is the current token this symbol? (1 = yes, 0 = no) */
+int isSymbol(const char *s) {
+    return tokens[pos].type == TOK_SYMBOL && strcmp(tokens[pos].text, s) == 0;
+}
+
+/* skips empty lines */
+void skipNewlines(void) {
+    while (tokens[pos].type == TOK_NEWLINE) {
+        pos++;
+    }
+}
+
+/* the current token must be the end of the line (or of the file) */
+int expectEndOfLine(void) {
+    if (tokens[pos].type != TOK_NEWLINE && tokens[pos].type != TOK_END) {
+        printf("error: line %d: expected end of line but found '%s'\n",
+               tokens[pos].line, describe());
+        return 1;
+    }
+    if (tokens[pos].type == TOK_NEWLINE) pos++;
+    return 0;
+}
+
+/* machine NAME */
+int parseMachine(void) {
+    skipNewlines();
+    if (!isWord("machine")) {
+        printf("error: line %d: expected 'machine' but found '%s'\n",
+               tokens[pos].line, describe());
+        return 1;
+    }
+    pos++;                                   /* skip "machine" */
+    if (tokens[pos].type != TOK_WORD) {
+        printf("error: line %d: expected a name after 'machine' but found '%s'\n",
+               tokens[pos].line, describe());
+        return 1;
+    }
+    strcpy(machineName, tokens[pos].text);   /* save the name */
+    pos++;                                   /* skip the name */
+    return expectEndOfLine();
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -148,6 +207,9 @@ int main(int argc, char *argv[]) {
     if (scan(source)) {      /* stop if the scanner found an error */
         return 1;
     }
-    printTokens();
+    if (parseMachine()) {    /* stop if the parser found an error */
+        return 1;
+    }
+    printf("machine name: %s\n", machineName);
     return 0;
 }
