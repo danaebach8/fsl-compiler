@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 5: parser, piece 2 - the "reg" lines (registers). */
+   Step 6: parser, piece 3 - "on" blocks with simple assignments. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -313,15 +313,153 @@ int parseReg(void) {
     return expectEndOfLine();
 }
 
-/* prints the registers (to check that the parser works) */
-void printRegs(void) {
-    for (int k = 0; k < regCount; k++) {
-        if (regs[k].isBool) {
-            printf("reg %s : bool = %s\n", regs[k].name, regs[k].start ? "true" : "false");
-        } else {
-            printf("reg %s : %d..%d = %d\n", regs[k].name, regs[k].low, regs[k].high, regs[k].start);
+/* prints one register (to check that the parser works) */
+void printReg(int k) {
+    if (regs[k].isBool) {
+        printf("reg %s : bool = %s\n", regs[k].name, regs[k].start ? "true" : "false");
+    } else {
+        printf("reg %s : %d..%d = %d\n", regs[k].name, regs[k].low, regs[k].high, regs[k].start);
+    }
+}
+
+/* ---------------- ON BLOCKS ---------------- */
+
+#define TYPE_NUMBER 0
+#define TYPE_BOOL   1
+
+int handlerPos[26];          /* where each letter's block starts in the token list (-1 = no handler) */
+
+/* a simple value: a number, true, false or a register name.
+   Saves its type (TYPE_NUMBER or TYPE_BOOL) in *type. Returns 0 if ok, 1 if error. */
+int parseValue(int *type) {
+    if (tokens[pos].type == TOK_NUMBER) {
+        *type = TYPE_NUMBER;
+    }
+    else if (isWord("true") || isWord("false")) {
+        *type = TYPE_BOOL;
+    }
+    else if (tokens[pos].type == TOK_WORD) {
+        int r = findReg(tokens[pos].text);
+        if (r == -1) {
+            printf("error: line %d: register '%s' is not declared\n",
+                   tokens[pos].line, tokens[pos].text);
+            return 1;
+        }
+        *type = regs[r].isBool ? TYPE_BOOL : TYPE_NUMBER;
+    }
+    else {
+        printf("error: line %d: expected a value but found '%s'\n",
+               tokens[pos].line, describe());
+        return 1;
+    }
+    pos++;
+    return 0;
+}
+
+/* REGISTER = VALUE */
+int parseAssignment(void) {
+    int line = tokens[pos].line;
+    if (tokens[pos].type != TOK_WORD) {
+        printf("error: line %d: expected a statement but found '%s'\n", line, describe());
+        return 1;
+    }
+    int r = findReg(tokens[pos].text);
+    if (r == -1) {
+        printf("error: line %d: register '%s' is not declared\n", line, tokens[pos].text);
+        return 1;
+    }
+    pos++;                                   /* skip the register name */
+    if (!isSymbol("=")) {
+        printf("error: line %d: expected '=' after '%s' but found '%s'\n",
+               line, regs[r].name, describe());
+        return 1;
+    }
+    pos++;                                   /* skip the = */
+
+    int valuePos = pos;                      /* remember the value, to print it */
+    int type;
+    if (parseValue(&type)) {
+        return 1;
+    }
+    if (regs[r].isBool && type != TYPE_BOOL) {
+        printf("error: line %d: cannot assign a number to bool register '%s'\n",
+               line, regs[r].name);
+        return 1;
+    }
+    if (!regs[r].isBool && type != TYPE_NUMBER) {
+        printf("error: line %d: cannot assign true/false to number register '%s'\n",
+               line, regs[r].name);
+        return 1;
+    }
+    printf("    %s = %s\n", regs[r].name, tokens[valuePos].text);
+    return 0;
+}
+
+/* one statement (for now only assignments; "if" comes in the next piece) */
+int parseStatement(void) {
+    if (isWord("if")) {
+        printf("error: line %d: 'if' is not supported yet\n", tokens[pos].line);
+        return 1;
+    }
+    return parseAssignment();
+}
+
+/* { statement ; statement ... }  - statements are separated by ; or new lines */
+int parseBlock(void) {
+    if (!isSymbol("{")) {
+        printf("error: line %d: expected '{' but found '%s'\n", tokens[pos].line, describe());
+        return 1;
+    }
+    int openLine = tokens[pos].line;
+    pos++;                                   /* skip the { */
+    while (1) {
+        /* skip separators */
+        while (isSymbol(";") || tokens[pos].type == TOK_NEWLINE) {
+            pos++;
+        }
+        if (isSymbol("}")) {
+            pos++;                           /* skip the } */
+            return 0;
+        }
+        if (tokens[pos].type == TOK_END) {
+            printf("error: line %d: missing '}' for the '{' on line %d\n",
+                   tokens[pos].line, openLine);
+            return 1;
+        }
+        if (parseStatement()) {
+            return 1;
+        }
+        /* after a statement: ; or new line or } */
+        if (!isSymbol(";") && !isSymbol("}") && tokens[pos].type != TOK_NEWLINE) {
+            printf("error: line %d: expected ';' or a new line after the statement but found '%s'\n",
+                   tokens[pos].line, describe());
+            return 1;
         }
     }
+}
+
+/* on LETTER { statements } */
+int parseOn(void) {
+    int line = tokens[pos].line;
+    pos++;                                   /* skip "on" */
+    if (tokens[pos].type != TOK_WORD || strlen(tokens[pos].text) != 1 ||
+        !islower(tokens[pos].text[0])) {
+        printf("error: line %d: a handler must be for one lowercase letter, not '%s'\n",
+               line, describe());
+        return 1;
+    }
+    char letter = tokens[pos].text[0];
+    if (handlerPos[letter - 'a'] != -1) {
+        printf("error: line %d: there is already a handler for '%c'\n", line, letter);
+        return 1;
+    }
+    pos++;                                   /* skip the letter */
+    handlerPos[letter - 'a'] = pos;          /* the block starts here */
+    printf("on %c\n", letter);
+    if (parseBlock()) {
+        return 1;
+    }
+    return expectEndOfLine();
 }
 
 int main(int argc, char *argv[]) {
@@ -348,14 +486,34 @@ int main(int argc, char *argv[]) {
     if (parseMachine()) {    /* stop if the parser found an error */
         return 1;
     }
-    skipNewlines();
-    while (isWord("reg")) {  /* read all the reg lines */
-        if (parseReg()) {
+    printf("machine %s\n", machineName);
+
+    for (int k = 0; k < 26; k++) {
+        handlerPos[k] = -1;  /* no handlers yet */
+    }
+
+    /* the rest of the program: reg and on lines, in any order */
+    while (1) {
+        skipNewlines();
+        if (tokens[pos].type == TOK_END) {
+            break;                           /* end of the program */
+        }
+        if (isWord("reg")) {
+            if (parseReg()) return 1;
+            printReg(regCount - 1);          /* shows the register we just read */
+        }
+        else if (isWord("on")) {
+            if (parseOn()) return 1;
+        }
+        else if (isWord("run")) {
+            printf("(the run line is not done yet)\n");   /* comes in a later piece */
+            break;
+        }
+        else {
+            printf("error: line %d: expected 'reg', 'on' or 'run' but found '%s'\n",
+                   tokens[pos].line, describe());
             return 1;
         }
-        skipNewlines();
     }
-    printf("machine %s\n", machineName);
-    printRegs();
     return 0;
 }
