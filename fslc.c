@@ -1,12 +1,14 @@
 /* fslc.c - the FSL compiler.
-   Step 4: parser, piece 1 - helper functions and the "machine NAME" line. */
+   Step 5: parser, piece 2 - the "reg" lines (registers). */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
+#include <stdlib.h>    /* atoi */
 #include <ctype.h>     /* isalpha, isdigit, isalnum */
 
 #define MAX_TOKENS 5000
 #define MAX_TEXT   64
+#define MAX_REGS   20
 
 /* the kinds of tokens */
 typedef enum {
@@ -186,6 +188,142 @@ int parseMachine(void) {
     return expectEndOfLine();
 }
 
+/* one register: its name, its type and its starting value */
+typedef struct {
+    char name[MAX_TEXT];
+    int isBool;              /* 1 = bool, 0 = number range */
+    int low, high;           /* the range (for bool: 0..1) */
+    int start;               /* starting value (for bool: 1 = true, 0 = false) */
+    int line;                /* where it was declared, for error messages */
+} Reg;
+
+Reg regs[MAX_REGS];          /* the list of registers */
+int regCount = 0;            /* how many registers there are */
+
+/* finds a register by name. Returns its index, or -1 if there is none. */
+int findReg(const char *name) {
+    for (int r = 0; r < regCount; r++) {
+        if (strcmp(regs[r].name, name) == 0) {
+            return r;
+        }
+    }
+    return -1;
+}
+
+/* reg NAME : LOW..HIGH = NUMBER     or     reg NAME : bool = true/false */
+int parseReg(void) {
+    int line = tokens[pos].line;
+    pos++;                                       /* skip "reg" */
+
+    /* the name */
+    if (tokens[pos].type != TOK_WORD) {
+        printf("error: line %d: expected a register name after 'reg' but found '%s'\n",
+               line, describe());
+        return 1;
+    }
+    if (findReg(tokens[pos].text) != -1) {
+        printf("error: line %d: register '%s' is already declared\n", line, tokens[pos].text);
+        return 1;
+    }
+    if (regCount >= MAX_REGS) {
+        printf("error: line %d: too many registers (max %d)\n", line, MAX_REGS);
+        return 1;
+    }
+    Reg *r = &regs[regCount];                    /* r points to the new register */
+    strcpy(r->name, tokens[pos].text);
+    r->line = line;
+    pos++;
+
+    /* the : */
+    if (!isSymbol(":")) {
+        printf("error: line %d: expected ':' after '%s' but found '%s'\n",
+               line, r->name, describe());
+        return 1;
+    }
+    pos++;
+
+    /* the type: bool  or  LOW..HIGH */
+    if (isWord("bool")) {
+        r->isBool = 1;
+        r->low = 0;
+        r->high = 1;
+        pos++;
+    }
+    else if (tokens[pos].type == TOK_NUMBER) {
+        r->isBool = 0;
+        r->low = atoi(tokens[pos].text);         /* atoi turns "0" into the number 0 */
+        pos++;
+        if (!isSymbol("..")) {
+            printf("error: line %d: expected '..' in the range but found '%s'\n",
+                   line, describe());
+            return 1;
+        }
+        pos++;
+        if (tokens[pos].type != TOK_NUMBER) {
+            printf("error: line %d: expected a number after '..' but found '%s'\n",
+                   line, describe());
+            return 1;
+        }
+        r->high = atoi(tokens[pos].text);
+        pos++;
+        if (r->low > r->high) {
+            printf("error: line %d: range %d..%d is empty\n", line, r->low, r->high);
+            return 1;
+        }
+    }
+    else {
+        printf("error: line %d: expected 'bool' or a range like 0..3 but found '%s'\n",
+               line, describe());
+        return 1;
+    }
+
+    /* the = */
+    if (!isSymbol("=")) {
+        printf("error: line %d: expected '=' and a starting value but found '%s'\n",
+               line, describe());
+        return 1;
+    }
+    pos++;
+
+    /* the starting value */
+    if (r->isBool) {
+        if (isWord("true"))       r->start = 1;
+        else if (isWord("false")) r->start = 0;
+        else {
+            printf("error: line %d: bool register '%s' must start as true or false, not '%s'\n",
+                   line, r->name, describe());
+            return 1;
+        }
+    }
+    else {
+        if (tokens[pos].type != TOK_NUMBER) {
+            printf("error: line %d: expected a number but found '%s'\n", line, describe());
+            return 1;
+        }
+        r->start = atoi(tokens[pos].text);
+        if (r->start < r->low || r->start > r->high) {
+            printf("error: line %d: starting value %d is outside the range %d..%d\n",
+                   line, r->start, r->low, r->high);
+            return 1;
+        }
+    }
+    pos++;
+
+    regCount++;                                  /* the register is complete: keep it */
+    return expectEndOfLine();
+}
+
+/* prints the registers (to check that the parser works) */
+void printRegs(void) {
+    for (int k = 0; k < regCount; k++) {
+        if (regs[k].isBool) {
+            printf("reg %s : bool = %s\n", regs[k].name, regs[k].start ? "true" : "false");
+        } else {
+            printf("reg %s : %d..%d = %d\n", regs[k].name, regs[k].low, regs[k].high, regs[k].start);
+        }
+    }
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -210,6 +348,14 @@ int main(int argc, char *argv[]) {
     if (parseMachine()) {    /* stop if the parser found an error */
         return 1;
     }
-    printf("machine name: %s\n", machineName);
+    skipNewlines();
+    while (isWord("reg")) {  /* read all the reg lines */
+        if (parseReg()) {
+            return 1;
+        }
+        skipNewlines();
+    }
+    printf("machine %s\n", machineName);
+    printRegs();
     return 0;
 }
