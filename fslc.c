@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 8: parser, piece 5 - the run line (strings, repeat, more than one line). */
+   Step 9: parser, piece 6 - assert final EXPRESSION. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -10,6 +10,7 @@
 #define MAX_TEXT   64
 #define MAX_REGS   20
 #define MAX_INPUTS 10000
+#define MAX_ASSERTS 50
 
 /* the kinds of tokens */
 typedef enum {
@@ -748,6 +749,41 @@ int parseRun(void) {
     return expectEndOfLine();
 }
 
+/* ---------------- ASSERT ---------------- */
+
+int assertPos[MAX_ASSERTS];  /* where each assert's expression starts in the token list */
+int assertLine[MAX_ASSERTS]; /* the line of each assert, for error messages */
+int assertCount = 0;         /* how many asserts there are */
+
+/* assert final EXPRESSION   (checked later, by simulating the run line) */
+int parseAssert(void) {
+    int line = tokens[pos].line;
+    pos++;                                       /* skip "assert" */
+    if (!isWord("final")) {
+        printf("error: line %d: expected 'final' after 'assert' but found '%s'\n", line, describe());
+        return 1;
+    }
+    pos++;                                       /* skip "final" */
+    if (assertCount >= MAX_ASSERTS) {
+        printf("error: line %d: too many asserts (max %d)\n", line, MAX_ASSERTS);
+        return 1;
+    }
+    int exprStart = pos;
+    int type;
+    if (parseExpr(&type)) return 1;
+    if (type != TYPE_BOOL) {
+        printf("error: line %d: an assert must be true/false, not a number\n", line);
+        return 1;
+    }
+    assertPos[assertCount] = exprStart;          /* save it for later */
+    assertLine[assertCount] = line;
+    assertCount++;
+    printf("assert final ");
+    printRange(exprStart, pos);
+    printf("\n");
+    return expectEndOfLine();
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -778,7 +814,7 @@ int main(int argc, char *argv[]) {
         handlerPos[k] = -1;  /* no handlers yet */
     }
 
-    /* the rest of the program: reg and on lines, in any order */
+    /* the rest of the program: reg, on, run and assert lines, in any order */
     while (1) {
         skipNewlines();
         if (tokens[pos].type == TOK_END) {
@@ -794,11 +830,19 @@ int main(int argc, char *argv[]) {
         else if (isWord("run")) {
             if (parseRun()) return 1;
         }
+        else if (isWord("assert")) {
+            if (parseAssert()) return 1;
+        }
         else {
-            printf("error: line %d: expected 'reg', 'on' or 'run' but found '%s'\n",
+            printf("error: line %d: expected 'reg', 'on', 'run' or 'assert' but found '%s'\n",
                    tokens[pos].line, describe());
             return 1;
         }
+    }
+    /* checks that need the whole program */
+    if (assertCount > 0 && runLine == 0) {
+        printf("error: line %d: an assert needs a run line, but there is none\n", assertLine[0]);
+        return 1;
     }
     return 0;
 }

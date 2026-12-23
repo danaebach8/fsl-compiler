@@ -9,3 +9,4 @@ on p {
   locked = true
 }
 run "ccp"
+assert final locked == true
