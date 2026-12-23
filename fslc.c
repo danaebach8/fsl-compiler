@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 6: parser, piece 3 - "on" blocks with simple assignments. */
+   Step 7: parser, piece 4 - expressions (recursive descent) and if/else. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -329,34 +329,155 @@ void printReg(int k) {
 
 int handlerPos[26];          /* where each letter's block starts in the token list (-1 = no handler) */
 
-/* a simple value: a number, true, false or a register name.
-   Saves its type (TYPE_NUMBER or TYPE_BOOL) in *type. Returns 0 if ok, 1 if error. */
-int parseValue(int *type) {
+int parseExpr(int *type);     /* declared here because parsePrimary uses it before it is written */
+
+int depth = 1;               /* how far to indent when printing (for nested ifs) */
+
+/* prints the tokens from position a up to (not including) b, to show what was parsed */
+void printRange(int a, int b) {
+    for (int t = a; t < b; t++) {
+        printf("%s%s", tokens[t].text, t < b - 1 ? " " : "");
+    }
+}
+
+/* EXPRESSIONS - each level handles one kind of operator and calls the next level
+   for its pieces. Lower levels bind tighter (are done first), just like * before + in math:
+     parseExpr     ||
+     parseAnd      &&
+     parseCompare  == != < <= > >=
+     parseSum      + -
+     parseUnary    !
+     parsePrimary  number, true, false, register name, ( expression )
+   Each one saves the type of what it read (TYPE_NUMBER or TYPE_BOOL) in *type. */
+
+/* number, true, false, register name, or ( expression ) */
+int parsePrimary(int *type) {
+    int line = tokens[pos].line;
     if (tokens[pos].type == TOK_NUMBER) {
         *type = TYPE_NUMBER;
+        pos++;
     }
     else if (isWord("true") || isWord("false")) {
         *type = TYPE_BOOL;
+        pos++;
     }
     else if (tokens[pos].type == TOK_WORD) {
         int r = findReg(tokens[pos].text);
         if (r == -1) {
-            printf("error: line %d: register '%s' is not declared\n",
-                   tokens[pos].line, tokens[pos].text);
+            printf("error: line %d: register '%s' is not declared\n", line, tokens[pos].text);
             return 1;
         }
         *type = regs[r].isBool ? TYPE_BOOL : TYPE_NUMBER;
+        pos++;
+    }
+    else if (isSymbol("(")) {
+        pos++;                                   /* skip ( */
+        if (parseExpr(type)) return 1;           /* a whole expression inside: recursion! */
+        if (!isSymbol(")")) {
+            printf("error: line %d: expected ')' but found '%s'\n", line, describe());
+            return 1;
+        }
+        pos++;                                   /* skip ) */
     }
     else {
-        printf("error: line %d: expected a value but found '%s'\n",
-               tokens[pos].line, describe());
+        printf("error: line %d: expected a value but found '%s'\n", line, describe());
         return 1;
     }
-    pos++;
     return 0;
 }
 
-/* REGISTER = VALUE */
+/* ! unary   or   primary */
+int parseUnary(int *type) {
+    if (isSymbol("!")) {
+        int line = tokens[pos].line;
+        pos++;                                   /* skip ! */
+        if (parseUnary(type)) return 1;          /* allows !!x */
+        if (*type != TYPE_BOOL) {
+            printf("error: line %d: '!' needs true/false, not a number\n", line);
+            return 1;
+        }
+        return 0;
+    }
+    return parsePrimary(type);
+}
+
+/* unary + unary - unary ... */
+int parseSum(int *type) {
+    if (parseUnary(type)) return 1;
+    while (isSymbol("+") || isSymbol("-")) {
+        int line = tokens[pos].line;
+        char op = tokens[pos].text[0];
+        pos++;                                   /* skip + or - */
+        int right;
+        if (parseUnary(&right)) return 1;
+        if (*type != TYPE_NUMBER || right != TYPE_NUMBER) {
+            printf("error: line %d: '%c' needs numbers, not true/false\n", line, op);
+            return 1;
+        }
+        *type = TYPE_NUMBER;
+    }
+    return 0;
+}
+
+/* sum   or   sum COMPARISON sum   (the answer is true/false) */
+int parseCompare(int *type) {
+    if (parseSum(type)) return 1;
+    if (isSymbol("==") || isSymbol("!=") || isSymbol("<") ||
+        isSymbol("<=") || isSymbol(">")  || isSymbol(">=")) {
+        int line = tokens[pos].line;
+        char op[3];
+        strcpy(op, tokens[pos].text);
+        pos++;                                   /* skip the comparison */
+        int right;
+        if (parseSum(&right)) return 1;
+        if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+            if (*type != right) {                /* == and != : both sides the same type */
+                printf("error: line %d: '%s' compares a number with true/false\n", line, op);
+                return 1;
+            }
+        }
+        else if (*type != TYPE_NUMBER || right != TYPE_NUMBER) {
+            printf("error: line %d: '%s' needs numbers, not true/false\n", line, op);
+            return 1;
+        }
+        *type = TYPE_BOOL;
+    }
+    return 0;
+}
+
+/* compare && compare && ... */
+int parseAnd(int *type) {
+    if (parseCompare(type)) return 1;
+    while (isSymbol("&&")) {
+        int line = tokens[pos].line;
+        pos++;                                   /* skip && */
+        int right;
+        if (parseCompare(&right)) return 1;
+        if (*type != TYPE_BOOL || right != TYPE_BOOL) {
+            printf("error: line %d: '&&' needs true/false, not numbers\n", line);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* and || and || ...   (the top level: a whole expression) */
+int parseExpr(int *type) {
+    if (parseAnd(type)) return 1;
+    while (isSymbol("||")) {
+        int line = tokens[pos].line;
+        pos++;                                   /* skip || */
+        int right;
+        if (parseAnd(&right)) return 1;
+        if (*type != TYPE_BOOL || right != TYPE_BOOL) {
+            printf("error: line %d: '||' needs true/false, not numbers\n", line);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* REGISTER = EXPRESSION */
 int parseAssignment(void) {
     int line = tokens[pos].line;
     if (tokens[pos].type != TOK_WORD) {
@@ -376,9 +497,9 @@ int parseAssignment(void) {
     }
     pos++;                                   /* skip the = */
 
-    int valuePos = pos;                      /* remember the value, to print it */
+    int exprStart = pos;                     /* remember where the expression starts, to print it */
     int type;
-    if (parseValue(&type)) {
+    if (parseExpr(&type)) {
         return 1;
     }
     if (regs[r].isBool && type != TYPE_BOOL) {
@@ -391,14 +512,56 @@ int parseAssignment(void) {
                line, regs[r].name);
         return 1;
     }
-    printf("    %s = %s\n", regs[r].name, tokens[valuePos].text);
+    printf("%*s%s = ", depth * 4, "", regs[r].name);
+    printRange(exprStart, pos);
+    printf("\n");
     return 0;
 }
 
-/* one statement (for now only assignments; "if" comes in the next piece) */
+int parseBlock(void);        /* declared here because parseIf uses it before it is written */
+
+/* if EXPRESSION { statements }   with an optional   else { statements } */
+int parseIf(void) {
+    int line = tokens[pos].line;
+    pos++;                                   /* skip "if" */
+    int condStart = pos;
+    int type;
+    if (parseExpr(&type)) return 1;
+    if (type != TYPE_BOOL) {
+        printf("error: line %d: the condition of 'if' must be true/false, not a number\n", line);
+        return 1;
+    }
+    printf("%*sif ", depth * 4, "");
+    printRange(condStart, pos);
+    printf("\n");
+
+    depth++;
+    if (parseBlock()) return 1;              /* the statements inside: recursion! */
+    depth--;
+
+    /* is there an else? It can be on the next line, so look past new lines */
+    int save = pos;
+    skipNewlines();
+    if (isWord("else")) {
+        pos++;                               /* skip "else" */
+        printf("%*selse\n", depth * 4, "");
+        depth++;
+        if (parseBlock()) return 1;
+        depth--;
+    }
+    else {
+        pos = save;                          /* no else: go back to where we were */
+    }
+    return 0;
+}
+
+/* one statement: an if, or an assignment */
 int parseStatement(void) {
     if (isWord("if")) {
-        printf("error: line %d: 'if' is not supported yet\n", tokens[pos].line);
+        return parseIf();
+    }
+    if (isWord("else")) {
+        printf("error: line %d: 'else' without an 'if'\n", tokens[pos].line);
         return 1;
     }
     return parseAssignment();
