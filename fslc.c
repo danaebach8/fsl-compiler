@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 9: parser, piece 6 - assert final EXPRESSION. */
+   Step 10: parser, piece 7 - match NAME /PATTERN/ (reading it; the pattern machine comes later). */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -18,6 +18,7 @@ typedef enum {
     TOK_NUMBER,
     TOK_STRING,
     TOK_SYMBOL,
+    TOK_PATTERN,       /* a match pattern between slashes, like /.*abc/ */
     TOK_NEWLINE,
     TOK_END            /* marks the end of the token list */
 } TokenType;
@@ -85,6 +86,19 @@ int scan(const char *source) {
                 i++;
             }
         }
+        else if (c == '/') {                         /* pattern: read until the closing slash */
+            i++;                                     /* skip the opening / */
+            int start = i;
+            while (source[i] != '/' && source[i] != '\0' && source[i] != '\n') {
+                i++;
+            }
+            if (source[i] != '/') {
+                printf("error: line %d: missing closing / for the pattern\n", line);
+                return 1;
+            }
+            if (addToken(TOK_PATTERN, &source[start], i - start, line)) return 1;
+            i++;                                     /* skip the closing / */
+        }
         else if (c == '"') {                         /* string: read until the closing quote */
             i++;                                     /* skip the opening " */
             int start = i;
@@ -125,7 +139,7 @@ int scan(const char *source) {
 
 /* prints the token list (to check that the scanner works) */
 void printTokens(void) {
-    const char *names[] = {"WORD", "NUMBER", "STRING", "SYMBOL", "NEWLINE", "END"};
+    const char *names[] = {"WORD", "NUMBER", "STRING", "SYMBOL", "PATTERN", "NEWLINE", "END"};
     for (int t = 0; t < tokenCount; t++) {
         printf("line %d: %s %s\n", tokens[t].line, names[tokens[t].type], tokens[t].text);
     }
@@ -197,6 +211,8 @@ typedef struct {
     int low, high;           /* the range (for bool: 0..1) */
     int start;               /* starting value (for bool: 1 = true, 0 = false) */
     int line;                /* where it was declared, for error messages */
+    int isMatch;             /* 1 = a match register (read-only, true/false) */
+    char pattern[MAX_TEXT];  /* the pattern, for match registers */
 } Reg;
 
 Reg regs[MAX_REGS];          /* the list of registers */
@@ -234,6 +250,7 @@ int parseReg(void) {
     Reg *r = &regs[regCount];                    /* r points to the new register */
     strcpy(r->name, tokens[pos].text);
     r->line = line;
+    r->isMatch = 0;
     pos++;
 
     /* the : */
@@ -315,9 +332,62 @@ int parseReg(void) {
     return expectEndOfLine();
 }
 
+/* match NAME /PATTERN/   - a read-only true/false register */
+int parseMatch(void) {
+    int line = tokens[pos].line;
+    pos++;                                       /* skip "match" */
+    if (tokens[pos].type != TOK_WORD) {
+        printf("error: line %d: expected a name after 'match' but found '%s'\n", line, describe());
+        return 1;
+    }
+    if (findReg(tokens[pos].text) != -1) {
+        printf("error: line %d: register '%s' is already declared\n", line, tokens[pos].text);
+        return 1;
+    }
+    if (regCount >= MAX_REGS) {
+        printf("error: line %d: too many registers (max %d)\n", line, MAX_REGS);
+        return 1;
+    }
+    Reg *r = &regs[regCount];
+    strcpy(r->name, tokens[pos].text);
+    r->line = line;
+    r->isMatch = 1;
+    r->isBool = 1;                               /* it works like a bool in expressions */
+    r->low = 0;
+    r->high = 1;
+    r->start = 0;                                /* (the real start value comes from the pattern later) */
+    pos++;                                       /* skip the name */
+
+    if (tokens[pos].type != TOK_PATTERN) {
+        printf("error: line %d: expected a pattern like /.*abc/ after '%s' but found '%s'\n",
+               line, r->name, describe());
+        return 1;
+    }
+    if (tokens[pos].text[0] == '\0') {
+        printf("error: line %d: the pattern for '%s' is empty\n", line, r->name);
+        return 1;
+    }
+    /* only these characters are allowed in a pattern */
+    for (int k = 0; tokens[pos].text[k] != '\0'; k++) {
+        char c = tokens[pos].text[k];
+        if (!islower(c) && c != '.' && c != '|' && c != '*' && c != '+' &&
+            c != '?' && c != '(' && c != ')') {
+            printf("error: line %d: '%c' is not allowed in a pattern\n", line, c);
+            return 1;
+        }
+    }
+    strcpy(r->pattern, tokens[pos].text);
+    pos++;                                       /* skip the pattern */
+
+    regCount++;
+    return expectEndOfLine();
+}
+
 /* prints one register (to check that the parser works) */
 void printReg(int k) {
-    if (regs[k].isBool) {
+    if (regs[k].isMatch) {
+        printf("match %s /%s/\n", regs[k].name, regs[k].pattern);
+    } else if (regs[k].isBool) {
         printf("reg %s : bool = %s\n", regs[k].name, regs[k].start ? "true" : "false");
     } else {
         printf("reg %s : %d..%d = %d\n", regs[k].name, regs[k].low, regs[k].high, regs[k].start);
@@ -489,6 +559,11 @@ int parseAssignment(void) {
     int r = findReg(tokens[pos].text);
     if (r == -1) {
         printf("error: line %d: register '%s' is not declared\n", line, tokens[pos].text);
+        return 1;
+    }
+    if (regs[r].isMatch) {
+        printf("error: line %d: '%s' is a match register, so it cannot be changed\n",
+               line, regs[r].name);
         return 1;
     }
     pos++;                                   /* skip the register name */
@@ -814,7 +889,7 @@ int main(int argc, char *argv[]) {
         handlerPos[k] = -1;  /* no handlers yet */
     }
 
-    /* the rest of the program: reg, on, run and assert lines, in any order */
+    /* the rest of the program: reg, match, on, run and assert lines, in any order */
     while (1) {
         skipNewlines();
         if (tokens[pos].type == TOK_END) {
@@ -823,6 +898,10 @@ int main(int argc, char *argv[]) {
         if (isWord("reg")) {
             if (parseReg()) return 1;
             printReg(regCount - 1);          /* shows the register we just read */
+        }
+        else if (isWord("match")) {
+            if (parseMatch()) return 1;
+            printReg(regCount - 1);          /* shows the match we just read */
         }
         else if (isWord("on")) {
             if (parseOn()) return 1;
@@ -834,7 +913,7 @@ int main(int argc, char *argv[]) {
             if (parseAssert()) return 1;
         }
         else {
-            printf("error: line %d: expected 'reg', 'on', 'run' or 'assert' but found '%s'\n",
+            printf("error: line %d: expected 'reg', 'match', 'on', 'run' or 'assert' but found '%s'\n",
                    tokens[pos].line, describe());
             return 1;
         }
