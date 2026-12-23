@@ -1,27 +1,53 @@
 /* fslc.c - the FSL compiler.
-   Step 2: scanner, piece 2 - words, numbers, newlines, symbols, strings, comments. */
+   Step 3: the scanner saves the tokens in a list (array) so the parser can read them. */
 
 #include <stdio.h>
+#include <string.h>    /* strncpy */
 #include <ctype.h>     /* isalpha, isdigit, isalnum */
 
-int main(int argc, char *argv[]) {
-    if (argc != 2) {
-        printf("usage: ./fslc file.fsl\n");
+#define MAX_TOKENS 5000
+#define MAX_TEXT   64
+
+/* the kinds of tokens */
+typedef enum {
+    TOK_WORD,
+    TOK_NUMBER,
+    TOK_STRING,
+    TOK_SYMBOL,
+    TOK_NEWLINE,
+    TOK_END            /* marks the end of the token list */
+} TokenType;
+
+/* one token: its kind, its text and the line it came from */
+typedef struct {
+    TokenType type;
+    char text[MAX_TEXT];
+    int line;
+} Token;
+
+Token tokens[MAX_TOKENS];    /* the list of tokens */
+int tokenCount = 0;          /* how many tokens are in the list */
+
+/* adds one token to the list. Returns 0 if ok, 1 if there is no room left. */
+int addToken(TokenType type, const char *text, int length, int line) {
+    if (tokenCount >= MAX_TOKENS - 1) {
+        printf("error: line %d: program is too long\n", line);
         return 1;
     }
-
-    FILE *f = fopen(argv[1], "r");
-    if (f == NULL) {
-        printf("error: cannot open %s\n", argv[1]);
+    if (length >= MAX_TEXT) {
+        printf("error: line %d: word is too long\n", line);
         return 1;
     }
+    tokens[tokenCount].type = type;
+    strncpy(tokens[tokenCount].text, text, length);
+    tokens[tokenCount].text[length] = '\0';
+    tokens[tokenCount].line = line;
+    tokenCount++;
+    return 0;
+}
 
-    /* read the whole file into one string */
-    char source[10000];
-    int n = fread(source, 1, sizeof(source) - 1, f);
-    source[n] = '\0';                  /* mark the end of the text */
-    fclose(f);
-
+/* turns the source text into tokens. Returns 0 if ok, 1 if there was an error. */
+int scan(const char *source) {
     int i = 0;                         /* position in the text */
     int line = 1;                      /* current line number */
 
@@ -32,7 +58,7 @@ int main(int argc, char *argv[]) {
             i++;
         }
         else if (c == '\n') {                        /* end of a line */
-            printf("line %d: NEWLINE\n", line);
+            if (addToken(TOK_NEWLINE, "\\n", 2, line)) return 1;
             line++;
             i++;
         }
@@ -41,14 +67,14 @@ int main(int argc, char *argv[]) {
             while (isalnum(source[i])) {
                 i++;
             }
-            printf("line %d: WORD %.*s\n", line, i - start, &source[start]);
+            if (addToken(TOK_WORD, &source[start], i - start, line)) return 1;
         }
         else if (isdigit(c)) {                       /* a number: digits */
             int start = i;
             while (isdigit(source[i])) {
                 i++;
             }
-            printf("line %d: NUMBER %.*s\n", line, i - start, &source[start]);
+            if (addToken(TOK_NUMBER, &source[start], i - start, line)) return 1;
         }
         else if (c == '#') {                         /* comment: skip to the end of the line */
             while (source[i] != '\n' && source[i] != '\0') {
@@ -65,7 +91,7 @@ int main(int argc, char *argv[]) {
                 printf("error: line %d: missing closing \"\n", line);
                 return 1;
             }
-            printf("line %d: STRING %.*s\n", line, i - start, &source[start]);
+            if (addToken(TOK_STRING, &source[start], i - start, line)) return 1;
             i++;                                     /* skip the closing " */
         }
         else if ((c == '.' && source[i+1] == '.') ||
@@ -75,13 +101,13 @@ int main(int argc, char *argv[]) {
                  (c == '>' && source[i+1] == '=') ||
                  (c == '&' && source[i+1] == '&') ||
                  (c == '|' && source[i+1] == '|')) {   /* two-character symbols */
-            printf("line %d: SYMBOL %c%c\n", line, c, source[i+1]);
+            if (addToken(TOK_SYMBOL, &source[i], 2, line)) return 1;
             i += 2;
         }
         else if (c == '{' || c == '}' || c == '(' || c == ')' || c == ':' ||
                  c == ';' || c == '=' || c == '<' || c == '>' || c == '+' ||
                  c == '-' || c == '!') {               /* one-character symbols */
-            printf("line %d: SYMBOL %c\n", line, c);
+            if (addToken(TOK_SYMBOL, &source[i], 1, line)) return 1;
             i++;
         }
         else {                                       /* not allowed in FSL */
@@ -89,5 +115,39 @@ int main(int argc, char *argv[]) {
             return 1;
         }
     }
+    addToken(TOK_END, "END", 3, line);               /* mark the end of the list */
+    return 0;
+}
+
+/* prints the token list (to check that the scanner works) */
+void printTokens(void) {
+    const char *names[] = {"WORD", "NUMBER", "STRING", "SYMBOL", "NEWLINE", "END"};
+    for (int t = 0; t < tokenCount; t++) {
+        printf("line %d: %s %s\n", tokens[t].line, names[tokens[t].type], tokens[t].text);
+    }
+}
+
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        printf("usage: ./fslc file.fsl\n");
+        return 1;
+    }
+
+    FILE *f = fopen(argv[1], "r");
+    if (f == NULL) {
+        printf("error: cannot open %s\n", argv[1]);
+        return 1;
+    }
+
+    /* read the whole file into one string */
+    char source[10000];
+    int n = fread(source, 1, sizeof(source) - 1, f);
+    source[n] = '\0';
+    fclose(f);
+
+    if (scan(source)) {      /* stop if the scanner found an error */
+        return 1;
+    }
+    printTokens();
     return 0;
 }
