@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 12: states, piece 2 - finding all the states (BFS) and their transitions. */
+   Step 14: checking the asserts by simulating the run line. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -576,7 +576,6 @@ int parseAssignment(void) {
     }
     pos++;                                   /* skip the = */
 
-    int exprStart = pos;                     /* remember where the expression starts, to print it */
     int type;
     if (parseExpr(&type)) {
         return 1;
@@ -591,9 +590,6 @@ int parseAssignment(void) {
                line, regs[r].name);
         return 1;
     }
-    printf("%*s%s = ", depth * 4, "", regs[r].name);
-    printRange(exprStart, pos);
-    printf("\n");
     return 0;
 }
 
@@ -603,16 +599,12 @@ int parseBlock(void);        /* declared here because parseIf uses it before it 
 int parseIf(void) {
     int line = tokens[pos].line;
     pos++;                                   /* skip "if" */
-    int condStart = pos;
     int type;
     if (parseExpr(&type)) return 1;
     if (type != TYPE_BOOL) {
         printf("error: line %d: the condition of 'if' must be true/false, not a number\n", line);
         return 1;
     }
-    printf("%*sif ", depth * 4, "");
-    printRange(condStart, pos);
-    printf("\n");
 
     depth++;
     if (parseBlock()) return 1;              /* the statements inside: recursion! */
@@ -623,7 +615,6 @@ int parseIf(void) {
     skipNewlines();
     if (isWord("else")) {
         pos++;                               /* skip "else" */
-        printf("%*selse\n", depth * 4, "");
         depth++;
         if (parseBlock()) return 1;
         depth--;
@@ -697,7 +688,6 @@ int parseOn(void) {
     }
     pos++;                                   /* skip the letter */
     handlerPos[letter - 'a'] = pos;          /* the block starts here */
-    printf("on %c\n", letter);
     if (parseBlock()) {
         return 1;
     }
@@ -822,7 +812,6 @@ int parseRun(void) {
     pos++;                                       /* skip "run" */
     if (parseItems(0)) return 1;
     runInputs[runLength] = '\0';                 /* end marker, so we can print it */
-    printf("run %s\n", runInputs);
     return expectEndOfLine();
 }
 
@@ -855,9 +844,6 @@ int parseAssert(void) {
     assertPos[assertCount] = exprStart;          /* save it for later */
     assertLine[assertCount] = line;
     assertCount++;
-    printf("assert final ");
-    printRange(exprStart, pos);
-    printf("\n");
     return expectEndOfLine();
 }
 
@@ -1132,6 +1118,99 @@ int findStates(void) {
     return 0;
 }
 
+/* ---------------- OUTPUT FILES ---------------- */
+
+/* writes one state's register values, like: credit=0 locked=true */
+void writeVals(FILE *out, int s) {
+    for (int r = 0; r < regCount; r++) {
+        if (r > 0) fprintf(out, " ");
+        if (regs[r].isBool) {
+            fprintf(out, "%s=%s", regs[r].name, states[s][r] ? "true" : "false");
+        } else {
+            fprintf(out, "%s=%d", regs[r].name, states[s][r]);
+        }
+    }
+}
+
+/* writes NAME.fsm, NAME.inputs and NAME.map. Returns 0 if ok, 1 if a file cannot be written */
+int writeFiles(void) {
+    char fileName[MAX_TEXT + 10];
+
+    /* NAME.fsm: one transition per line, like 0:c>1 */
+    sprintf(fileName, "%s.fsm", machineName);
+    FILE *out = fopen(fileName, "w");
+    if (out == NULL) {
+        printf("error: cannot write %s\n", fileName);
+        return 1;
+    }
+    for (int s = 0; s < stateCount; s++) {
+        for (int k = 0; k < letterCount; k++) {
+            fprintf(out, "%d:%c>%d\n", s, letters[k], next[s][k]);
+        }
+    }
+    fclose(out);
+
+    /* NAME.inputs: the run line, one letter per line */
+    sprintf(fileName, "%s.inputs", machineName);
+    out = fopen(fileName, "w");
+    if (out == NULL) {
+        printf("error: cannot write %s\n", fileName);
+        return 1;
+    }
+    for (int k = 0; k < runLength; k++) {
+        fprintf(out, "%c\n", runInputs[k]);
+    }
+    fclose(out);
+
+    /* NAME.map: what each state number means, like 0 credit=0 locked=true */
+    sprintf(fileName, "%s.map", machineName);
+    out = fopen(fileName, "w");
+    if (out == NULL) {
+        printf("error: cannot write %s\n", fileName);
+        return 1;
+    }
+    for (int s = 0; s < stateCount; s++) {
+        fprintf(out, "%d ", s);
+        writeVals(out, s);
+        fprintf(out, "\n");
+    }
+    fclose(out);
+    return 0;
+}
+
+/* ---------------- ASSERTS ---------------- */
+
+/* simulates the run line on the finished machine, then checks every assert
+   on the final state. Returns 0 if they are all true, 1 if one is false. */
+int checkAsserts(void) {
+    if (assertCount == 0) {
+        return 0;
+    }
+    int s = 0;                                   /* the machine starts in state 0 */
+    for (int k = 0; k < runLength; k++) {
+        int letter = strchr(letters, runInputs[k]) - letters;   /* the letter's place in letters[] */
+        s = next[s][letter];                     /* follow the transition, like the fsm simulator */
+    }
+    for (int r = 0; r < regCount; r++) {
+        vals[r] = states[s][r];                  /* the register values of the final state */
+    }
+    for (int a = 0; a < assertCount; a++) {
+        int save = pos;
+        pos = assertPos[a];                      /* jump back to the assert's expression */
+        int result = runExpr();
+        int end = pos;
+        pos = save;
+        if (!result) {
+            printf("error: line %d: assert failed: final ", assertLine[a]);
+            printRange(assertPos[a], end);
+            printf(" is false; the run ends in state %d, where", s);
+            printVals();                         /* prints the values and ends the line */
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -1156,7 +1235,6 @@ int main(int argc, char *argv[]) {
     if (parseMachine()) {    /* stop if the parser found an error */
         return 1;
     }
-    printf("machine %s\n", machineName);
 
     for (int k = 0; k < 26; k++) {
         handlerPos[k] = -1;  /* no handlers yet */
@@ -1170,11 +1248,9 @@ int main(int argc, char *argv[]) {
         }
         if (isWord("reg")) {
             if (parseReg()) return 1;
-            printReg(regCount - 1);          /* shows the register we just read */
         }
         else if (isWord("match")) {
             if (parseMatch()) return 1;
-            printReg(regCount - 1);          /* shows the match we just read */
         }
         else if (isWord("on")) {
             if (parseOn()) return 1;
@@ -1196,23 +1272,20 @@ int main(int argc, char *argv[]) {
         printf("error: line %d: an assert needs a run line, but there is none\n", assertLine[0]);
         return 1;
     }
-    /* (temporary test) find the states and print them like the .fsm and .map files */
+    /* every check passed: find the states, then write the files.
+       (Nothing is written before this point, so a program with an error
+       never leaves output files behind.) */
     findLetters();
     if (findStates()) {
         return 1;
     }
-    printf("--- %d states, input letters: %s ---\n", stateCount, letters);
-    for (int s = 0; s < stateCount; s++) {
-        for (int k = 0; k < letterCount; k++) {
-            printf("%d:%c>%d\n", s, letters[k], next[s][k]);
-        }
+    if (checkAsserts()) {
+        return 1;
     }
-    for (int s = 0; s < stateCount; s++) {
-        for (int r = 0; r < regCount; r++) {
-            vals[r] = states[s][r];
-        }
-        printf("%d", s);
-        printVals();
+    if (writeFiles()) {
+        return 1;
     }
+    printf("wrote %s.fsm, %s.inputs and %s.map (%d states)\n",
+           machineName, machineName, machineName, stateCount);
     return 0;
 }
