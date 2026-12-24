@@ -1,0 +1,4 @@
+machine big
+reg n : 0..60 = 0
+on a { n = n + 1 }
+on b { n = 0 }

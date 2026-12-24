@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 11: states, piece 1 - running the statements (the runner). */
+   Step 12: states, piece 2 - finding all the states (BFS) and their transitions. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -11,6 +11,8 @@
 #define MAX_REGS   20
 #define MAX_INPUTS 10000
 #define MAX_ASSERTS 50
+#define MAX_TRANSITIONS 100
+#define MAX_STATES (MAX_TRANSITIONS + 1)
 
 /* the kinds of tokens */
 typedef enum {
@@ -1038,6 +1040,98 @@ void printVals(void) {
     printf("\n");
 }
 
+/* ---------------- STATES (BFS) ----------------
+   A state is one combination of register values. Starting from the starting
+   values (state 0), we take the states in number order and try every input
+   letter in alphabetical order. A combination we have not seen before gets
+   the next number. This is breadth-first search (BFS). */
+
+int states[MAX_STATES][MAX_REGS];  /* the register values of each state */
+int stateCount = 0;                /* how many states we have found */
+int next[MAX_STATES][26];          /* next[s][k] = the state that letter k leads to from state s */
+char letters[27];                  /* the input letters, in alphabetical order */
+int letterCount = 0;
+
+/* finds all the input letters: the letters with a handler, the letters
+   in the run line and the letters in the match patterns */
+void findLetters(void) {
+    int used[26] = {0};                          /* used[k] = 1 if letter 'a'+k is an input */
+    for (int k = 0; k < 26; k++) {
+        if (handlerPos[k] != -1) used[k] = 1;
+    }
+    for (int k = 0; k < runLength; k++) {
+        used[runInputs[k] - 'a'] = 1;
+    }
+    for (int r = 0; r < regCount; r++) {
+        if (regs[r].isMatch) {
+            for (int j = 0; regs[r].pattern[j] != '\0'; j++) {
+                if (islower(regs[r].pattern[j])) used[regs[r].pattern[j] - 'a'] = 1;
+            }
+        }
+    }
+    for (int k = 0; k < 26; k++) {               /* a to z, so they come out in order */
+        if (used[k]) {
+            letters[letterCount] = 'a' + k;
+            letterCount++;
+        }
+    }
+    letters[letterCount] = '\0';
+}
+
+/* is this combination of values already a state? Returns its number, or -1 */
+int findState(int v[]) {
+    for (int s = 0; s < stateCount; s++) {
+        int same = 1;
+        for (int r = 0; r < regCount; r++) {
+            if (states[s][r] != v[r]) {
+                same = 0;
+                break;
+            }
+        }
+        if (same) return s;
+    }
+    return -1;
+}
+
+/* adds a new state with these values. Returns 0 if ok, 1 if there would be too many transitions */
+int addState(int v[]) {
+    if ((stateCount + 1) * letterCount > MAX_TRANSITIONS) {
+        printf("error: the machine needs more than %d transitions "
+               "(more than %d states with %d input letters)\n",
+               MAX_TRANSITIONS, stateCount, letterCount);
+        return 1;
+    }
+    for (int r = 0; r < regCount; r++) {
+        states[stateCount][r] = v[r];
+    }
+    stateCount++;
+    return 0;
+}
+
+/* the BFS: finds every state the machine can reach, and where each letter goes */
+int findStates(void) {
+    for (int r = 0; r < regCount; r++) {
+        vals[r] = regs[r].start;                 /* state 0 = the starting values */
+    }
+    if (addState(vals)) return 1;
+
+    for (int s = 0; s < stateCount; s++) {       /* stateCount grows while we go: that is the BFS */
+        for (int k = 0; k < letterCount; k++) {
+            for (int r = 0; r < regCount; r++) {
+                vals[r] = states[s][r];          /* start from a copy of state s */
+            }
+            runHandler(letters[k]);              /* what this letter does to it */
+            int n = findState(vals);
+            if (n == -1) {                       /* a new combination: give it the next number */
+                if (addState(vals)) return 1;
+                n = stateCount - 1;
+            }
+            next[s][k] = n;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -1102,15 +1196,22 @@ int main(int argc, char *argv[]) {
         printf("error: line %d: an assert needs a run line, but there is none\n", assertLine[0]);
         return 1;
     }
-    /* (temporary test) run the run line, printing the values after each letter */
-    for (int r = 0; r < regCount; r++) {
-        vals[r] = regs[r].start;                 /* start from the starting values */
+    /* (temporary test) find the states and print them like the .fsm and .map files */
+    findLetters();
+    if (findStates()) {
+        return 1;
     }
-    printf("--- running the run line ---\nstart:");
-    printVals();
-    for (int k = 0; k < runLength; k++) {
-        runHandler(runInputs[k]);
-        printf("after %c:", runInputs[k]);
+    printf("--- %d states, input letters: %s ---\n", stateCount, letters);
+    for (int s = 0; s < stateCount; s++) {
+        for (int k = 0; k < letterCount; k++) {
+            printf("%d:%c>%d\n", s, letters[k], next[s][k]);
+        }
+    }
+    for (int s = 0; s < stateCount; s++) {
+        for (int r = 0; r < regCount; r++) {
+            vals[r] = states[s][r];
+        }
+        printf("%d", s);
         printVals();
     }
     return 0;
