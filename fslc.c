@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 14: checking the asserts by simulating the run line. */
+   Step 15: output, piece 2 - the Graphviz .dot file. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -1132,7 +1132,7 @@ void writeVals(FILE *out, int s) {
     }
 }
 
-/* writes NAME.fsm, NAME.inputs and NAME.map. Returns 0 if ok, 1 if a file cannot be written */
+/* writes NAME.fsm, NAME.inputs, NAME.map and NAME.dot. Returns 0 if ok, 1 if a file cannot be written */
 int writeFiles(void) {
     char fileName[MAX_TEXT + 10];
 
@@ -1174,6 +1174,30 @@ int writeFiles(void) {
         writeVals(out, s);
         fprintf(out, "\n");
     }
+    fclose(out);
+
+    /* NAME.dot: the same machine as a Graphviz graph.
+       One node per state (its number and values), one arrow per transition (its letter).
+       Draw it with:  dot -Tpng NAME.dot -o NAME.png */
+    sprintf(fileName, "%s.dot", machineName);
+    out = fopen(fileName, "w");
+    if (out == NULL) {
+        printf("error: cannot write %s\n", fileName);
+        return 1;
+    }
+    fprintf(out, "digraph \"%s\" {\n", machineName);
+    fprintf(out, "    rankdir=LR;\n");                       /* draw from left to right */
+    for (int s = 0; s < stateCount; s++) {
+        fprintf(out, "    %d [label=\"%d\\n", s, s);         /* \n in a label = new line in the picture */
+        writeVals(out, s);
+        fprintf(out, "\"];\n");
+    }
+    for (int s = 0; s < stateCount; s++) {
+        for (int k = 0; k < letterCount; k++) {
+            fprintf(out, "    %d -> %d [label=\"%c\"];\n", s, next[s][k], letters[k]);
+        }
+    }
+    fprintf(out, "}\n");
     fclose(out);
     return 0;
 }
@@ -1285,7 +1309,7 @@ int main(int argc, char *argv[]) {
     if (writeFiles()) {
         return 1;
     }
-    printf("wrote %s.fsm, %s.inputs and %s.map (%d states)\n",
-           machineName, machineName, machineName, stateCount);
+    printf("wrote %s.fsm, %s.inputs, %s.map and %s.dot (%d states)\n",
+           machineName, machineName, machineName, machineName, stateCount);
     return 0;
 }
