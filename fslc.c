@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 10: parser, piece 7 - match NAME /PATTERN/ (reading it; the pattern machine comes later). */
+   Step 11: states, piece 1 - running the statements (the runner). */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -859,6 +859,185 @@ int parseAssert(void) {
     return expectEndOfLine();
 }
 
+/* ---------------- RUNNER ----------------
+   The parser above CHECKS the program once. The runner DOES what it says,
+   many times, on a list of register values. It walks the same tokens again,
+   but it can skip all the error checks, because the parser already found
+   that everything is correct. */
+
+int vals[MAX_REGS];          /* the current value of each register (bool: 1 = true, 0 = false) */
+
+int runExpr(void);           /* declared here because runPrimary uses it */
+
+/* number, true, false, register name, or ( expression ) */
+int runPrimary(void) {
+    if (tokens[pos].type == TOK_NUMBER) {
+        int v = atoi(tokens[pos].text);
+        pos++;
+        return v;
+    }
+    if (isWord("true"))  { pos++; return 1; }
+    if (isWord("false")) { pos++; return 0; }
+    if (isSymbol("(")) {
+        pos++;                                   /* skip ( */
+        int v = runExpr();
+        pos++;                                   /* skip ) */
+        return v;
+    }
+    int r = findReg(tokens[pos].text);           /* a register name: its current value */
+    pos++;
+    return vals[r];
+}
+
+/* ! unary   or   primary */
+int runUnary(void) {
+    if (isSymbol("!")) {
+        pos++;
+        return !runUnary();
+    }
+    return runPrimary();
+}
+
+/* unary + unary - unary ... */
+int runSum(void) {
+    int v = runUnary();
+    while (isSymbol("+") || isSymbol("-")) {
+        char op = tokens[pos].text[0];
+        pos++;
+        int right = runUnary();
+        if (op == '+') v = v + right;
+        else           v = v - right;
+    }
+    return v;
+}
+
+/* sum   or   sum COMPARISON sum   (gives 1 for true, 0 for false) */
+int runCompare(void) {
+    int v = runSum();
+    if (isSymbol("==") || isSymbol("!=") || isSymbol("<") ||
+        isSymbol("<=") || isSymbol(">")  || isSymbol(">=")) {
+        char op[3];
+        strcpy(op, tokens[pos].text);
+        pos++;
+        int right = runSum();
+        if (strcmp(op, "==") == 0) return v == right;
+        if (strcmp(op, "!=") == 0) return v != right;
+        if (strcmp(op, "<")  == 0) return v <  right;
+        if (strcmp(op, "<=") == 0) return v <= right;
+        if (strcmp(op, ">")  == 0) return v >  right;
+        return v >= right;
+    }
+    return v;
+}
+
+/* compare && compare && ... */
+int runAnd(void) {
+    int v = runCompare();
+    while (isSymbol("&&")) {
+        pos++;
+        int right = runCompare();
+        v = v && right;
+    }
+    return v;
+}
+
+/* and || and || ... */
+int runExpr(void) {
+    int v = runAnd();
+    while (isSymbol("||")) {
+        pos++;
+        int right = runAnd();
+        v = v || right;
+    }
+    return v;
+}
+
+/* keeps a value inside the register's range by wrapping around:
+   in a 0..3 register, 4 becomes 0 and -1 becomes 3 */
+int wrap(int r, int v) {
+    int size = regs[r].high - regs[r].low + 1;   /* how many values fit, e.g. 0..3 holds 4 */
+    int offset = (v - regs[r].low) % size;        /* how far past the lowest value */
+    if (offset < 0) {
+        offset = offset + size;                   /* % can give a negative number in C */
+    }
+    return regs[r].low + offset;
+}
+
+/* jumps over a whole { ... } block without running it */
+void skipBlock(void) {
+    int depth = 0;
+    do {
+        if (isSymbol("{")) depth++;
+        if (isSymbol("}")) depth--;
+        pos++;
+    } while (depth > 0);
+}
+
+void runBlock(void);         /* declared here because runStatement uses it */
+
+/* one statement: an if, or an assignment */
+void runStatement(void) {
+    if (isWord("if")) {
+        pos++;                                   /* skip "if" */
+        int condition = runExpr();
+        if (condition) runBlock(); else skipBlock();
+        int save = pos;
+        skipNewlines();
+        if (isWord("else")) {
+            pos++;                               /* skip "else" */
+            if (condition) skipBlock(); else runBlock();
+        } else {
+            pos = save;                          /* no else */
+        }
+        return;
+    }
+    int r = findReg(tokens[pos].text);           /* assignment: REGISTER = EXPRESSION */
+    pos += 2;                                    /* skip the name and the = */
+    int v = runExpr();
+    if (!regs[r].isBool) {
+        v = wrap(r, v);                          /* numbers wrap around their range */
+    }
+    vals[r] = v;
+}
+
+/* { statement ; statement ... } */
+void runBlock(void) {
+    pos++;                                       /* skip { */
+    while (1) {
+        while (isSymbol(";") || tokens[pos].type == TOK_NEWLINE) {
+            pos++;
+        }
+        if (isSymbol("}")) {
+            pos++;                               /* skip } */
+            return;
+        }
+        runStatement();
+    }
+}
+
+/* runs the handler for one letter on vals[]. A letter with no handler changes nothing. */
+void runHandler(char letter) {
+    if (handlerPos[letter - 'a'] == -1) {
+        return;
+    }
+    int save = pos;                              /* remember where the parser was */
+    pos = handlerPos[letter - 'a'];
+    runBlock();
+    pos = save;
+}
+
+/* prints the current register values, like the .map file will: credit=0 locked=true */
+void printVals(void) {
+    for (int r = 0; r < regCount; r++) {
+        if (regs[r].isBool) {
+            printf(" %s=%s", regs[r].name, vals[r] ? "true" : "false");
+        } else {
+            printf(" %s=%d", regs[r].name, vals[r]);
+        }
+    }
+    printf("\n");
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         printf("usage: ./fslc file.fsl\n");
@@ -922,6 +1101,17 @@ int main(int argc, char *argv[]) {
     if (assertCount > 0 && runLine == 0) {
         printf("error: line %d: an assert needs a run line, but there is none\n", assertLine[0]);
         return 1;
+    }
+    /* (temporary test) run the run line, printing the values after each letter */
+    for (int r = 0; r < regCount; r++) {
+        vals[r] = regs[r].start;                 /* start from the starting values */
+    }
+    printf("--- running the run line ---\nstart:");
+    printVals();
+    for (int k = 0; k < runLength; k++) {
+        runHandler(runInputs[k]);
+        printf("after %c:", runInputs[k]);
+        printVals();
     }
     return 0;
 }
