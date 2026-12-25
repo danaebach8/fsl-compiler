@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 16: match patterns, piece 1 - turning a pattern into a little machine (NFA). */
+   Step 17: match patterns, piece 2 - the pattern progress is part of each state. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -1209,12 +1209,15 @@ void printVals(void) {
 }
 
 /* ---------------- STATES (BFS) ----------------
-   A state is one combination of register values. Starting from the starting
-   values (state 0), we take the states in number order and try every input
-   letter in alphabetical order. A combination we have not seen before gets
-   the next number. This is breadth-first search (BFS). */
+   A state is one combination of register values, plus (if the program has
+   match registers) the set of pattern-states each pattern could be in.
+   Starting from the starting values (state 0), we take the states in number
+   order and try every input letter in alphabetical order. A combination we
+   have not seen before gets the next number. This is breadth-first search (BFS). */
 
 int states[MAX_STATES][MAX_REGS];  /* the register values of each state */
+char stateSets[MAX_STATES][MAX_NFA]; /* the set of pattern-states of each state */
+char curSet[MAX_NFA];              /* the current set of pattern-states (goes with vals[]) */
 int stateCount = 0;                /* how many states we have found */
 int next[MAX_STATES][26];          /* next[s][k] = the state that letter k leads to from state s */
 char letters[27];                  /* the input letters, in alphabetical order */
@@ -1246,7 +1249,16 @@ void findLetters(void) {
     letters[letterCount] = '\0';
 }
 
-/* is this combination of values already a state? Returns its number, or -1 */
+/* sets every match register to true or false: true if its accept state is in the set */
+void updateMatches(void) {
+    for (int r = 0; r < regCount; r++) {
+        if (regs[r].isMatch) {
+            vals[r] = curSet[regs[r].nfaAccept];
+        }
+    }
+}
+
+/* is this combination of values (and pattern-states) already a state? Returns its number, or -1 */
 int findState(int v[]) {
     for (int s = 0; s < stateCount; s++) {
         int same = 1;
@@ -1254,6 +1266,11 @@ int findState(int v[]) {
             if (states[s][r] != v[r]) {
                 same = 0;
                 break;
+            }
+        }
+        for (int n = 0; n < nfaCount && same; n++) {   /* the pattern progress must match too */
+            if (stateSets[s][n] != curSet[n]) {
+                same = 0;
             }
         }
         if (same) return s;
@@ -1272,6 +1289,9 @@ int addState(int v[]) {
     for (int r = 0; r < regCount; r++) {
         states[stateCount][r] = v[r];
     }
+    for (int n = 0; n < nfaCount; n++) {
+        stateSets[stateCount][n] = curSet[n];      /* remember the pattern progress too */
+    }
     stateCount++;
     return 0;
 }
@@ -1281,6 +1301,15 @@ int findStates(void) {
     for (int r = 0; r < regCount; r++) {
         vals[r] = regs[r].start;                 /* state 0 = the starting values */
     }
+    for (int n = 0; n < nfaCount; n++) {
+        curSet[n] = 0;
+    }
+    for (int r = 0; r < regCount; r++) {
+        if (regs[r].isMatch) {
+            addToSet(curSet, regs[r].nfaStart);  /* each pattern starts at its start state */
+        }
+    }
+    updateMatches();                             /* true at the start if the empty input matches */
     if (addState(vals)) return 1;
 
     for (int s = 0; s < stateCount; s++) {       /* stateCount grows while we go: that is the BFS */
@@ -1288,6 +1317,11 @@ int findStates(void) {
             for (int r = 0; r < regCount; r++) {
                 vals[r] = states[s][r];          /* start from a copy of state s */
             }
+            for (int n = 0; n < nfaCount; n++) {
+                curSet[n] = stateSets[s][n];
+            }
+            stepSet(curSet, letters[k]);         /* first the patterns see the letter... */
+            updateMatches();                     /* ...so the handler sees the new match values */
             runHandler(letters[k]);              /* what this letter does to it */
             int n = findState(vals);
             if (n == -1) {                       /* a new combination: give it the next number */
@@ -1481,19 +1515,6 @@ int main(int argc, char *argv[]) {
     /* every check passed: find the states, then write the files.
        (Nothing is written before this point, so a program with an error
        never leaves output files behind.) */
-    /* (temporary test) run the run line through each match register's machine */
-    for (int r = 0; r < regCount; r++) {
-        if (!regs[r].isMatch) continue;
-        char set[MAX_NFA] = {0};
-        addToSet(set, regs[r].nfaStart);
-        printf("--- match %s /%s/ ---\nstart: %s\n", regs[r].name, regs[r].pattern,
-               set[regs[r].nfaAccept] ? "true" : "false");
-        for (int k = 0; k < runLength; k++) {
-            stepSet(set, runInputs[k]);
-            printf("after %c: %s\n", runInputs[k], set[regs[r].nfaAccept] ? "true" : "false");
-        }
-    }
-
     findLetters();
     if (findStates()) {
         return 1;
