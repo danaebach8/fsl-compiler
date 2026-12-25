@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 15: output, piece 2 - the Graphviz .dot file. */
+   Step 16: match patterns, piece 1 - turning a pattern into a little machine (NFA). */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -215,6 +215,8 @@ typedef struct {
     int line;                /* where it was declared, for error messages */
     int isMatch;             /* 1 = a match register (read-only, true/false) */
     char pattern[MAX_TEXT];  /* the pattern, for match registers */
+    int nfaStart;            /* match registers: the start state of the pattern's machine */
+    int nfaAccept;           /* match registers: the accept state of the pattern's machine */
 } Reg;
 
 Reg regs[MAX_REGS];          /* the list of registers */
@@ -334,6 +336,183 @@ int parseReg(void) {
     return expectEndOfLine();
 }
 
+/* ---------------- PATTERNS (Thompson's construction) ----------------
+   Each pattern becomes a small machine called an NFA. Its states are numbered,
+   and each one is one of:
+     - a LETTER state: move to out1 if the input is that letter ('.' = any letter)
+     - a FREE state:   move to out1 and/or out2 without reading anything (epsilon)
+   A pattern is read with recursive descent, just like expressions:
+     patAlt     a|b        (weakest)
+     patConcat  ab
+     patRepeat  a*  a+  a?
+     patAtom    a  .  ( pattern )   (strongest)
+   Each one returns a "piece" of machine with one start and one end state. */
+
+#define MAX_NFA 256
+#define FREE 0                   /* a FREE (epsilon) state reads no letter */
+
+char nfaLetter[MAX_NFA];         /* the letter of a LETTER state, '.' for any letter, FREE for none */
+int nfaOut1[MAX_NFA];            /* where the state goes (-1 = nowhere yet) */
+int nfaOut2[MAX_NFA];            /* a second place a FREE state can go (-1 = none) */
+int nfaCount = 0;
+
+const char *pat;                 /* the pattern being read */
+int patPos;                      /* where we are in it */
+int patLine;                     /* the line of the match, for error messages */
+int patError;                    /* 1 once an error was printed */
+
+/* makes a new NFA state. Returns its number, or -1 if there is no room */
+int newNfaState(char letter, int out1, int out2) {
+    if (nfaCount >= MAX_NFA) {
+        if (!patError) printf("error: line %d: the pattern is too long\n", patLine);
+        patError = 1;
+        return -1;
+    }
+    nfaLetter[nfaCount] = letter;
+    nfaOut1[nfaCount] = out1;
+    nfaOut2[nfaCount] = out2;
+    nfaCount++;
+    return nfaCount - 1;
+}
+
+/* prints an error about the pattern (only the first one) */
+void patternError(const char *message) {
+    if (!patError) {
+        printf("error: line %d: invalid pattern /%s/: %s\n", patLine, pat, message);
+    }
+    patError = 1;
+}
+
+int patAlt(int *start, int *end);   /* declared here because patAtom uses it */
+
+/* a letter, a '.', or ( pattern ) */
+int patAtom(int *start, int *end) {
+    char c = pat[patPos];
+    if (islower(c) || c == '.') {
+        *end = newNfaState(FREE, -1, -1);            /* the piece's end */
+        *start = newNfaState(c, *end, -1);           /* reads c, then goes to the end */
+        patPos++;
+        return patError;
+    }
+    if (c == '(') {
+        patPos++;                                    /* skip ( */
+        if (patAlt(start, end)) return 1;          /* a whole pattern inside: recursion! */
+        if (pat[patPos] != ')') {
+            patternError("missing ')'");
+            return 1;
+        }
+        patPos++;                                    /* skip ) */
+        return 0;
+    }
+    if (c == '\0') {
+        patternError("it ends where a letter or '(' was expected");
+    } else {
+        char message[60];
+        sprintf(message, "'%c' needs something before it", c);
+        patternError(message);
+    }
+    return 1;
+}
+
+/* an atom followed by any number of * + ? */
+int patRepeat(int *start, int *end) {
+    if (patAtom(start, end)) return 1;
+    while (pat[patPos] == '*' || pat[patPos] == '+' || pat[patPos] == '?') {
+        char op = pat[patPos];
+        patPos++;
+        int newEnd = newNfaState(FREE, -1, -1);
+        if (patError) return 1;
+        if (op == '*') {                             /* zero or more: skip it, or go round again */
+            int newStart = newNfaState(FREE, *start, newEnd);
+            nfaOut1[*end] = *start;
+            nfaOut2[*end] = newEnd;
+            *start = newStart;
+        }
+        else if (op == '+') {                        /* one or more: once, then maybe again */
+            nfaOut1[*end] = *start;
+            nfaOut2[*end] = newEnd;
+        }
+        else {                                       /* ? zero or one: skip it, or once */
+            int newStart = newNfaState(FREE, *start, newEnd);
+            nfaOut1[*end] = newEnd;
+            *start = newStart;
+        }
+        if (patError) return 1;
+        *end = newEnd;
+    }
+    return 0;
+}
+
+/* one or more repeats, one after the other (like abc) */
+int patConcat(int *start, int *end) {
+    if (patRepeat(start, end)) return 1;
+    while (pat[patPos] != '\0' && pat[patPos] != '|' && pat[patPos] != ')') {
+        int nextStart, nextEnd;
+        if (patRepeat(&nextStart, &nextEnd)) return 1;
+        nfaOut1[*end] = nextStart;                   /* join: the end of one leads to the next */
+        *end = nextEnd;
+    }
+    return 0;
+}
+
+/* concats separated by | (either one) */
+int patAlt(int *start, int *end) {
+    if (patConcat(start, end)) return 1;
+    while (pat[patPos] == '|') {
+        patPos++;                                    /* skip | */
+        int otherStart, otherEnd;
+        if (patConcat(&otherStart, &otherEnd)) return 1;
+        int newEnd = newNfaState(FREE, -1, -1);
+        int newStart = newNfaState(FREE, *start, otherStart);   /* go into either side */
+        if (patError) return 1;
+        nfaOut1[*end] = newEnd;                      /* both sides lead to the same end */
+        nfaOut1[otherEnd] = newEnd;
+        *start = newStart;
+        *end = newEnd;
+    }
+    return 0;
+}
+
+/* builds the NFA for a match register's pattern. Returns 0 if ok, 1 if the pattern is invalid */
+int buildPattern(Reg *r) {
+    pat = r->pattern;
+    patPos = 0;
+    patLine = r->line;
+    patError = 0;
+    int start, end;
+    if (patAlt(&start, &end)) return 1;
+    if (pat[patPos] == ')') {
+        patternError("')' without a matching '('");
+        return 1;
+    }
+    r->nfaStart = start;
+    r->nfaAccept = end;
+    return 0;
+}
+
+/* adds state s to the set, and every state reachable from it by FREE arrows */
+void addToSet(char set[], int s) {
+    if (s == -1 || set[s]) return;               /* nowhere, or already in the set */
+    set[s] = 1;
+    if (nfaLetter[s] == FREE) {
+        addToSet(set, nfaOut1[s]);
+        addToSet(set, nfaOut2[s]);
+    }
+}
+
+/* moves every state in the set along the arrows for this letter */
+void stepSet(char set[], char letter) {
+    char newSet[MAX_NFA] = {0};
+    for (int s = 0; s < nfaCount; s++) {
+        if (set[s] && (nfaLetter[s] == letter || nfaLetter[s] == '.')) {
+            addToSet(newSet, nfaOut1[s]);
+        }
+    }
+    for (int s = 0; s < nfaCount; s++) {
+        set[s] = newSet[s];
+    }
+}
+
 /* match NAME /PATTERN/   - a read-only true/false register */
 int parseMatch(void) {
     int line = tokens[pos].line;
@@ -379,6 +558,9 @@ int parseMatch(void) {
         }
     }
     strcpy(r->pattern, tokens[pos].text);
+    if (buildPattern(r)) {                       /* turn the pattern into its little machine */
+        return 1;
+    }
     pos++;                                       /* skip the pattern */
 
     regCount++;
@@ -1299,6 +1481,19 @@ int main(int argc, char *argv[]) {
     /* every check passed: find the states, then write the files.
        (Nothing is written before this point, so a program with an error
        never leaves output files behind.) */
+    /* (temporary test) run the run line through each match register's machine */
+    for (int r = 0; r < regCount; r++) {
+        if (!regs[r].isMatch) continue;
+        char set[MAX_NFA] = {0};
+        addToSet(set, regs[r].nfaStart);
+        printf("--- match %s /%s/ ---\nstart: %s\n", regs[r].name, regs[r].pattern,
+               set[regs[r].nfaAccept] ? "true" : "false");
+        for (int k = 0; k < runLength; k++) {
+            stepSet(set, runInputs[k]);
+            printf("after %c: %s\n", runInputs[k], set[regs[r].nfaAccept] ? "true" : "false");
+        }
+    }
+
     findLetters();
     if (findStates()) {
         return 1;
