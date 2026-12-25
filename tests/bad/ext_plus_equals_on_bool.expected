@@ -1,0 +1,1 @@
+error: line 3: '+=' only works on number registers, and 'b' is bool

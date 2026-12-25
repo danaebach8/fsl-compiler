@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 18: output files go next to the .fsl file and are named after it. */
+   Step 19: extensions 1 and 2 - the += and -= shortcuts, and else if. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -120,7 +120,10 @@ int scan(const char *source) {
                  (c == '<' && source[i+1] == '=') ||
                  (c == '>' && source[i+1] == '=') ||
                  (c == '&' && source[i+1] == '&') ||
-                 (c == '|' && source[i+1] == '|')) {   /* two-character symbols */
+                 (c == '|' && source[i+1] == '|') ||
+                 (c == '+' && source[i+1] == '=') ||   /* EXTENSION 1: += */
+                 (c == '-' && source[i+1] == '=')) {   /* EXTENSION 1: -= */
+                                                       /* two-character symbols */
             if (addToken(TOK_SYMBOL, &source[i], 2, line)) return 1;
             i += 2;
         }
@@ -751,12 +754,18 @@ int parseAssignment(void) {
         return 1;
     }
     pos++;                                   /* skip the register name */
-    if (!isSymbol("=")) {
-        printf("error: line %d: expected '=' after '%s' but found '%s'\n",
+    if (!isSymbol("=") && !isSymbol("+=") && !isSymbol("-=")) {
+        printf("error: line %d: expected '=', '+=' or '-=' after '%s' but found '%s'\n",
                line, regs[r].name, describe());
         return 1;
     }
-    pos++;                                   /* skip the = */
+    /* EXTENSION 1: n += 1 means n = n + 1, and n -= 1 means n = n - 1 */
+    if (!isSymbol("=") && regs[r].isBool) {
+        printf("error: line %d: '%s' only works on number registers, and '%s' is bool\n",
+               line, tokens[pos].text, regs[r].name);
+        return 1;
+    }
+    pos++;                                   /* skip the =, += or -= */
 
     int type;
     if (parseExpr(&type)) {
@@ -797,6 +806,9 @@ int parseIf(void) {
     skipNewlines();
     if (isWord("else")) {
         pos++;                               /* skip "else" */
+        if (isWord("if")) {                  /* EXTENSION 2: else if - another if: recursion! */
+            return parseIf();
+        }
         depth++;
         if (parseBlock()) return 1;
         depth--;
@@ -1146,6 +1158,24 @@ void skipBlock(void) {
 void runBlock(void);         /* declared here because runStatement uses it */
 
 /* one statement: an if, or an assignment */
+/* jumps over a whole if statement without running it, including any else / else if */
+void skipIf(void) {
+    pos++;                                       /* skip "if" */
+    while (!isSymbol("{")) {
+        pos++;                                   /* skip the condition */
+    }
+    skipBlock();
+    int save = pos;
+    skipNewlines();
+    if (isWord("else")) {
+        pos++;                                   /* skip "else" */
+        if (isWord("if")) skipIf();              /* else if: skip that whole if too */
+        else skipBlock();
+    } else {
+        pos = save;                              /* no else */
+    }
+}
+
 void runStatement(void) {
     if (isWord("if")) {
         pos++;                                   /* skip "if" */
@@ -1155,15 +1185,24 @@ void runStatement(void) {
         skipNewlines();
         if (isWord("else")) {
             pos++;                               /* skip "else" */
-            if (condition) skipBlock(); else runBlock();
+            if (isWord("if")) {                  /* EXTENSION 2: else if */
+                if (condition) skipIf();         /* the first part ran, so skip the rest */
+                else runStatement();             /* otherwise this inner if decides */
+            }
+            else if (condition) skipBlock();
+            else runBlock();
         } else {
             pos = save;                          /* no else */
         }
         return;
     }
     int r = findReg(tokens[pos].text);           /* assignment: REGISTER = EXPRESSION */
-    pos += 2;                                    /* skip the name and the = */
+    pos++;                                       /* skip the name */
+    char op = tokens[pos].text[0];               /* '=', '+' (for +=) or '-' (for -=) */
+    pos++;                                       /* skip the =, += or -= */
     int v = runExpr();
+    if (op == '+') v = vals[r] + v;              /* EXTENSION 1: n += x */
+    if (op == '-') v = vals[r] - v;              /* EXTENSION 1: n -= x */
     if (!regs[r].isBool) {
         v = wrap(r, v);                          /* numbers wrap around their range */
     }

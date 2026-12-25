@@ -1,0 +1,3 @@
+machine m
+reg b : bool = true
+on a { b += 1 }
