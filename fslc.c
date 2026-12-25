@@ -1,5 +1,19 @@
 /* fslc.c - the FSL compiler.
-   Step 20: extension 3 - registers with named values, like {rock, paper, scissors}. */
+
+   Usage: ./fslc file.fsl
+   Reads an FSL program and writes file.fsm, file.inputs, file.map and file.dot
+   next to it. The .fsm and .inputs files run on the fsm simulator.
+
+   The compiler works in these steps (each has its own section below):
+     SCANNER   turns the text into tokens (words, numbers, symbols, strings, patterns)
+     PARSER    checks the tokens follow the FSL rules (recursive descent), with
+               error messages that give the line number
+     PATTERNS  turns each match pattern into a small NFA (Thompson's construction)
+     RUNNER    runs the statements of an "on" block on a list of register values
+     STATES    finds every reachable state with breadth-first search (BFS)
+     ASSERTS   simulates the run line and checks every assert
+     OUTPUT    writes the four output files
+   Extensions: += and -=, else if, and registers with named values. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -13,6 +27,8 @@
 #define MAX_ASSERTS 50
 #define MAX_TRANSITIONS 100
 #define MAX_STATES (MAX_TRANSITIONS + 1)
+
+/* ---------------- SCANNER ---------------- */
 
 /* the kinds of tokens */
 typedef enum {
@@ -140,14 +156,6 @@ int scan(const char *source) {
     }
     addToken(TOK_END, "END", 3, line);               /* mark the end of the list */
     return 0;
-}
-
-/* prints the token list (to check that the scanner works) */
-void printTokens(void) {
-    const char *names[] = {"WORD", "NUMBER", "STRING", "SYMBOL", "PATTERN", "NEWLINE", "END"};
-    for (int t = 0; t < tokenCount; t++) {
-        printf("line %d: %s %s\n", tokens[t].line, names[tokens[t].type], tokens[t].text);
-    }
 }
 
 /* ---------------- PARSER ---------------- */
@@ -668,17 +676,6 @@ int parseMatch(void) {
     return expectEndOfLine();
 }
 
-/* prints one register (to check that the parser works) */
-void printReg(int k) {
-    if (regs[k].isMatch) {
-        printf("match %s /%s/\n", regs[k].name, regs[k].pattern);
-    } else if (regs[k].isBool) {
-        printf("reg %s : bool = %s\n", regs[k].name, regs[k].start ? "true" : "false");
-    } else {
-        printf("reg %s : %d..%d = %d\n", regs[k].name, regs[k].low, regs[k].high, regs[k].start);
-    }
-}
-
 /* ---------------- ON BLOCKS ---------------- */
 
 #define TYPE_NUMBER 0
@@ -705,9 +702,7 @@ int handlerPos[26];          /* where each letter's block starts in the token li
 
 int parseExpr(int *type);     /* declared here because parsePrimary uses it before it is written */
 
-int depth = 1;               /* how far to indent when printing (for nested ifs) */
-
-/* prints the tokens from position a up to (not including) b, to show what was parsed */
+/* prints the tokens from position a up to (not including) b (used in the assert error message) */
 void printRange(int a, int b) {
     for (int t = a; t < b; t++) {
         printf("%s%s", tokens[t].text, t < b - 1 ? " " : "");
@@ -931,9 +926,7 @@ int parseIf(void) {
         return 1;
     }
 
-    depth++;
     if (parseBlock()) return 1;              /* the statements inside: recursion! */
-    depth--;
 
     /* is there an else? It can be on the next line, so look past new lines */
     int save = pos;
@@ -943,9 +936,7 @@ int parseIf(void) {
         if (isWord("if")) {                  /* EXTENSION 2: else if - another if: recursion! */
             return parseIf();
         }
-        depth++;
         if (parseBlock()) return 1;
-        depth--;
     }
     else {
         pos = save;                          /* no else: go back to where we were */
