@@ -1,0 +1,7 @@
+digraph "comments" {
+    rankdir=LR;
+    0 [label="0\non1=false"];
+    1 [label="1\non1=true"];
+    0 -> 1 [label="t"];
+    1 -> 0 [label="t"];
+}

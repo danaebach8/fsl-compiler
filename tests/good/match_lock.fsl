@@ -1,0 +1,6 @@
+machine lock
+reg open : bool = false
+match code /.*abcd/
+on d { if code { open = true } }
+run "xabcd"
+assert final open

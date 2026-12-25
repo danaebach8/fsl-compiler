@@ -1,0 +1,8 @@
+# files that fslc and make create - they are not saved in git
+fslc
+*.fsm
+*.inputs
+*.map
+*.dot
+*.png
+*.pdf

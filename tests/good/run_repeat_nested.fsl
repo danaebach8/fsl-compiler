@@ -1,0 +1,7 @@
+# the run line from the spec, plus a nested repeat that continues on the next lines
+machine runrepeat
+reg n : 0..3 = 0
+on c { n = n + 1 }
+run "c" repeat 2 { "cp" } "p"
+    repeat 2 { "c" repeat 2 { "p" } }
+assert final n == 1

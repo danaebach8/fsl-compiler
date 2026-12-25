@@ -1,0 +1,12 @@
+digraph "matchstart" {
+    rankdir=LR;
+    0 [label="0\nm=true ok=false"];
+    1 [label="1\nm=true ok=false"];
+    2 [label="2\nm=false ok=true"];
+    0 -> 1 [label="a"];
+    0 -> 2 [label="b"];
+    1 -> 1 [label="a"];
+    1 -> 2 [label="b"];
+    2 -> 2 [label="a"];
+    2 -> 2 [label="b"];
+}

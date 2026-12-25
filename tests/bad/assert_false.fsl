@@ -1,0 +1,5 @@
+machine m
+reg n : 0..3 = 0
+on a { n = n + 1 }
+run "aa"
+assert final n == 3

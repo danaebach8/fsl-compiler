@@ -1,0 +1,6 @@
+# x has no handler, so it changes nothing (but it is still an input letter)
+machine nohandler
+reg seen : bool = false
+on y { seen = true }
+run "xxyx"
+assert final seen

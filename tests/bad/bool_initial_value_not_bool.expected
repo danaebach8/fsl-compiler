@@ -1,0 +1,1 @@
+error: line 2: bool register 'b' must start as true or false, not '1'

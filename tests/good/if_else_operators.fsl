@@ -1,0 +1,15 @@
+# nested if/else, comparisons, && || ! and parentheses
+machine ops
+reg n : 0..3 = 0
+reg big : bool = false
+reg even : bool = true
+on a {
+  n = n + 1
+  if n >= 2 && !(n == 3) { big = true } else {
+    if n == 3 || n < 1 { big = false } else { big = big }
+  }
+  even = (n == 0) || (n == 2)
+}
+run "aaa"
+assert final n == 3
+assert final !big && !even

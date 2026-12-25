@@ -1,0 +1,4 @@
+0 n=0 big=false even=true
+1 n=1 big=false even=false
+2 n=2 big=true even=true
+3 n=3 big=false even=false

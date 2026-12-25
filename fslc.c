@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 17: match patterns, piece 2 - the pattern progress is part of each state. */
+   Step 18: output files go next to the .fsl file and are named after it. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -1336,6 +1336,8 @@ int findStates(void) {
 
 /* ---------------- OUTPUT FILES ---------------- */
 
+char outBase[300];           /* the .fsl file's path without ".fsl": tests/turnstile.fsl -> tests/turnstile */
+
 /* writes one state's register values, like: credit=0 locked=true */
 void writeVals(FILE *out, int s) {
     for (int r = 0; r < regCount; r++) {
@@ -1350,10 +1352,10 @@ void writeVals(FILE *out, int s) {
 
 /* writes NAME.fsm, NAME.inputs, NAME.map and NAME.dot. Returns 0 if ok, 1 if a file cannot be written */
 int writeFiles(void) {
-    char fileName[MAX_TEXT + 10];
+    char fileName[sizeof(outBase) + 10];
 
     /* NAME.fsm: one transition per line, like 0:c>1 */
-    sprintf(fileName, "%s.fsm", machineName);
+    sprintf(fileName, "%s.fsm", outBase);
     FILE *out = fopen(fileName, "w");
     if (out == NULL) {
         printf("error: cannot write %s\n", fileName);
@@ -1367,7 +1369,7 @@ int writeFiles(void) {
     fclose(out);
 
     /* NAME.inputs: the run line, one letter per line */
-    sprintf(fileName, "%s.inputs", machineName);
+    sprintf(fileName, "%s.inputs", outBase);
     out = fopen(fileName, "w");
     if (out == NULL) {
         printf("error: cannot write %s\n", fileName);
@@ -1379,7 +1381,7 @@ int writeFiles(void) {
     fclose(out);
 
     /* NAME.map: what each state number means, like 0 credit=0 locked=true */
-    sprintf(fileName, "%s.map", machineName);
+    sprintf(fileName, "%s.map", outBase);
     out = fopen(fileName, "w");
     if (out == NULL) {
         printf("error: cannot write %s\n", fileName);
@@ -1395,7 +1397,7 @@ int writeFiles(void) {
     /* NAME.dot: the same machine as a Graphviz graph.
        One node per state (its number and values), one arrow per transition (its letter).
        Draw it with:  dot -Tpng NAME.dot -o NAME.png */
-    sprintf(fileName, "%s.dot", machineName);
+    sprintf(fileName, "%s.dot", outBase);
     out = fopen(fileName, "w");
     if (out == NULL) {
         printf("error: cannot write %s\n", fileName);
@@ -1451,59 +1453,42 @@ int checkAsserts(void) {
     return 0;
 }
 
-int main(int argc, char *argv[]) {
-    if (argc != 2) {
-        printf("usage: ./fslc file.fsl\n");
+/* ---------------- MAIN ---------------- */
+
+/* exit codes, so a script (like run_tests.sh) can tell what went wrong */
+#define EXIT_OK          0   /* success: the four files were written */
+#define EXIT_USAGE       1   /* no file given, the file cannot be opened, or it is too long */
+#define EXIT_PROGRAM     2   /* an error in the FSL program (syntax, registers, types, ...) */
+#define EXIT_TOO_BIG     3   /* the machine needs more than 100 transitions */
+#define EXIT_ASSERT      4   /* an assert is false at the end of the run */
+#define EXIT_WRITE       5   /* an output file cannot be written */
+
+/* parses the whole program: the machine line, then reg, match, on, run and
+   assert lines in any order. Returns 0 if ok, 1 if there was an error. */
+int parseProgram(void) {
+    if (parseMachine()) {
         return 1;
     }
-
-    FILE *f = fopen(argv[1], "r");
-    if (f == NULL) {
-        printf("error: cannot open %s\n", argv[1]);
-        return 1;
-    }
-
-    /* read the whole file into one string */
-    char source[10000];
-    int n = fread(source, 1, sizeof(source) - 1, f);
-    source[n] = '\0';
-    fclose(f);
-
-    if (scan(source)) {      /* stop if the scanner found an error */
-        return 1;
-    }
-    if (parseMachine()) {    /* stop if the parser found an error */
-        return 1;
-    }
-
     for (int k = 0; k < 26; k++) {
-        handlerPos[k] = -1;  /* no handlers yet */
+        handlerPos[k] = -1;                      /* no handlers yet */
     }
-
-    /* the rest of the program: reg, match, on, run and assert lines, in any order */
     while (1) {
         skipNewlines();
         if (tokens[pos].type == TOK_END) {
-            break;                           /* end of the program */
+            break;                               /* end of the program */
         }
-        if (isWord("reg")) {
-            if (parseReg()) return 1;
-        }
-        else if (isWord("match")) {
-            if (parseMatch()) return 1;
-        }
-        else if (isWord("on")) {
-            if (parseOn()) return 1;
-        }
-        else if (isWord("run")) {
-            if (parseRun()) return 1;
-        }
-        else if (isWord("assert")) {
-            if (parseAssert()) return 1;
-        }
+        int error;
+        if (isWord("reg"))         error = parseReg();
+        else if (isWord("match"))  error = parseMatch();
+        else if (isWord("on"))     error = parseOn();
+        else if (isWord("run"))    error = parseRun();
+        else if (isWord("assert")) error = parseAssert();
         else {
             printf("error: line %d: expected 'reg', 'match', 'on', 'run' or 'assert' but found '%s'\n",
                    tokens[pos].line, describe());
+            return 1;
+        }
+        if (error) {
             return 1;
         }
     }
@@ -1512,20 +1497,64 @@ int main(int argc, char *argv[]) {
         printf("error: line %d: an assert needs a run line, but there is none\n", assertLine[0]);
         return 1;
     }
-    /* every check passed: find the states, then write the files.
-       (Nothing is written before this point, so a program with an error
+    return 0;
+}
+
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        printf("usage: ./fslc file.fsl\n");
+        return EXIT_USAGE;
+    }
+
+    FILE *f = fopen(argv[1], "r");
+    if (f == NULL) {
+        printf("error: cannot open %s\n", argv[1]);
+        return EXIT_USAGE;
+    }
+
+    /* the output files go next to the .fsl file, with the same name:
+       tests/turnstile.fsl -> tests/turnstile.fsm, tests/turnstile.map, ... */
+    if (strlen(argv[1]) >= sizeof(outBase)) {
+        printf("error: the file name %s is too long\n", argv[1]);
+        fclose(f);
+        return EXIT_USAGE;
+    }
+    strcpy(outBase, argv[1]);
+    int len = strlen(outBase);
+    if (len > 4 && strcmp(&outBase[len - 4], ".fsl") == 0) {
+        outBase[len - 4] = '\0';                /* cut off ".fsl" */
+    }
+
+    /* read the whole file into one string */
+    char source[10000];
+    int n = fread(source, 1, sizeof(source) - 1, f);
+    source[n] = '\0';
+    if (n == sizeof(source) - 1 && fgetc(f) != EOF) {   /* there is still more in the file */
+        printf("error: %s is too long (max %d characters)\n", argv[1], (int)sizeof(source) - 1);
+        fclose(f);
+        return EXIT_USAGE;
+    }
+    fclose(f);
+
+    /* check the program */
+    if (scan(source) || parseProgram()) {
+        return EXIT_PROGRAM;
+    }
+
+    /* every check passed: find the states, check the asserts, then write the files.
+       (Nothing is written before the last step, so a program with an error
        never leaves output files behind.) */
     findLetters();
     if (findStates()) {
-        return 1;
+        return EXIT_TOO_BIG;
     }
     if (checkAsserts()) {
-        return 1;
+        return EXIT_ASSERT;
     }
     if (writeFiles()) {
-        return 1;
+        return EXIT_WRITE;
     }
     printf("wrote %s.fsm, %s.inputs, %s.map and %s.dot (%d states)\n",
-           machineName, machineName, machineName, machineName, stateCount);
-    return 0;
+           outBase, outBase, outBase, outBase, stateCount);
+    return EXIT_OK;
 }

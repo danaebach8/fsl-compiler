@@ -1,0 +1,8 @@
+# numbers wrap around inside their range, going up and going down
+machine wrap
+reg n : 0..3 = 0
+reg m : 1..3 = 1
+on u { n = n + 1 }
+on d { n = n - 1; m = m - 1 }
+run "uuuuu" "ddd"
+assert final n == 2 && m == 1

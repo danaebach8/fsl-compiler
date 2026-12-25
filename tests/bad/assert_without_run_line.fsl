@@ -1,0 +1,3 @@
+machine m
+reg n : 0..1 = 0
+assert final n == 0

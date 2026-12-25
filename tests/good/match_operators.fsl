@@ -1,0 +1,8 @@
+# a pattern with | * + ? and parentheses
+machine matchops
+reg hits : 0..3 = 0
+match m /(a|b)*c+d?/
+on c { if m { hits = hits + 1 } }
+on d { if m { hits = hits + 1 } }
+run "abccd"
+assert final hits == 3 && m

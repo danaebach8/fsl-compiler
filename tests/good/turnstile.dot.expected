@@ -1,0 +1,15 @@
+digraph "turnstile" {
+    rankdir=LR;
+    0 [label="0\ncredit=0 locked=true"];
+    1 [label="1\ncredit=1 locked=true"];
+    2 [label="2\ncredit=0 locked=false"];
+    3 [label="3\ncredit=1 locked=false"];
+    0 -> 1 [label="c"];
+    0 -> 0 [label="p"];
+    1 -> 2 [label="c"];
+    1 -> 1 [label="p"];
+    2 -> 3 [label="c"];
+    2 -> 0 [label="p"];
+    3 -> 2 [label="c"];
+    3 -> 1 [label="p"];
+}

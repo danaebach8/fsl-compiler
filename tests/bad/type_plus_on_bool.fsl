@@ -1,0 +1,4 @@
+machine m
+reg b : bool = true
+reg n : 0..3 = 0
+on a { n = b + 1 }

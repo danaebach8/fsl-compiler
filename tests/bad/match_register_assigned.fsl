@@ -1,0 +1,3 @@
+machine m
+match p /a/
+on a { p = true }

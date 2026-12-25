@@ -1,0 +1,12 @@
+# a comment on the first line
+
+machine comments    # a comment after a line
+
+# blank lines and comments between declarations
+reg on1 : bool = false
+
+on t { on1 = !on1 }   # toggles
+
+
+run "ttt"   # three toggles
+assert final on1

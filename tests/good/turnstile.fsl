@@ -1,0 +1,13 @@
+machine turnstile
+reg credit : 0..1 = 0
+reg locked : bool = true
+on c {
+  if credit == 1 { locked = false; credit = 0 }
+  else { credit = credit + 1 }
+}
+on p {
+  locked = true # comment
+}
+run "ccp"
+
+assert final locked == true

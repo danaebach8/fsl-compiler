@@ -1,0 +1,7 @@
+# /a*/ matches the empty input, so m starts as true
+machine matchstart
+match m /a*/
+reg ok : bool = false
+on b { ok = !m }
+run "aab"
+assert final ok

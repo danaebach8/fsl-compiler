@@ -1,0 +1,5 @@
+machine m
+reg n : 0..3 = 0
+on a { }
+run "a"
+assert final n
