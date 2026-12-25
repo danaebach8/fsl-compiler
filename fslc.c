@@ -1,5 +1,5 @@
 /* fslc.c - the FSL compiler.
-   Step 19: extensions 1 and 2 - the += and -= shortcuts, and else if. */
+   Step 20: extension 3 - registers with named values, like {rock, paper, scissors}. */
 
 #include <stdio.h>
 #include <string.h>    /* strncpy, strcmp, strcpy */
@@ -129,7 +129,7 @@ int scan(const char *source) {
         }
         else if (c == '{' || c == '}' || c == '(' || c == ')' || c == ':' ||
                  c == ';' || c == '=' || c == '<' || c == '>' || c == '+' ||
-                 c == '-' || c == '!') {               /* one-character symbols */
+                 c == '-' || c == '!' || c == ',') {   /* one-character symbols (',' for EXTENSION 3) */
             if (addToken(TOK_SYMBOL, &source[i], 1, line)) return 1;
             i++;
         }
@@ -220,6 +220,7 @@ typedef struct {
     char pattern[MAX_TEXT];  /* the pattern, for match registers */
     int nfaStart;            /* match registers: the start state of the pattern's machine */
     int nfaAccept;           /* match registers: the accept state of the pattern's machine */
+    int isEnum;              /* EXTENSION 3: 1 = holds named values like {red, yellow, green} */
 } Reg;
 
 Reg regs[MAX_REGS];          /* the list of registers */
@@ -233,6 +234,80 @@ int findReg(const char *name) {
         }
     }
     return -1;
+}
+
+/* EXTENSION 3: named values. reg light : {red, yellow, green} = red
+   Inside the compiler a named-value register is a number register 0..2:
+   red = 0, yellow = 1, green = 2. These tables remember the names. */
+
+#define MAX_VALUES 100
+
+char valueName[MAX_VALUES][MAX_TEXT];   /* the name of each value, like "green" */
+int valueReg[MAX_VALUES];               /* which register the value belongs to */
+int valueNumber[MAX_VALUES];            /* the number it stands for (its place in the list) */
+int valueCount = 0;
+
+/* finds a named value. Returns its index in the tables, or -1 if there is none. */
+int findValue(const char *name) {
+    for (int v = 0; v < valueCount; v++) {
+        if (strcmp(valueName[v], name) == 0) {
+            return v;
+        }
+    }
+    return -1;
+}
+
+/* finds the name of value number n of register r (to write it in .map and .dot) */
+const char *nameOfValue(int r, int n) {
+    for (int v = 0; v < valueCount; v++) {
+        if (valueReg[v] == r && valueNumber[v] == n) {
+            return valueName[v];
+        }
+    }
+    return "?";
+}
+
+/* reads the list { name, name, ... } for register number r. Returns 0 if ok, 1 if error. */
+int parseValueList(int r, int line) {
+    pos++;                                       /* skip { */
+    int count = 0;
+    while (1) {
+        if (tokens[pos].type != TOK_WORD) {
+            printf("error: line %d: expected a value name in the list but found '%s'\n",
+                   line, describe());
+            return 1;
+        }
+        const char *name = tokens[pos].text;
+        if (findValue(name) != -1 || findReg(name) != -1 || strcmp(name, regs[r].name) == 0 ||
+            strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
+            printf("error: line %d: the name '%s' is already used\n", line, name);
+            return 1;
+        }
+        if (valueCount >= MAX_VALUES) {
+            printf("error: line %d: too many named values (max %d)\n", line, MAX_VALUES);
+            return 1;
+        }
+        strcpy(valueName[valueCount], name);
+        valueReg[valueCount] = r;
+        valueNumber[valueCount] = count;         /* the first name is 0, the next 1, ... */
+        valueCount++;
+        count++;
+        pos++;                                   /* skip the name */
+        if (isSymbol("}")) {
+            break;
+        }
+        if (!isSymbol(",")) {
+            printf("error: line %d: expected ',' or '}' in the list but found '%s'\n",
+                   line, describe());
+            return 1;
+        }
+        pos++;                                   /* skip , */
+    }
+    pos++;                                       /* skip } */
+    regs[r].isEnum = 1;
+    regs[r].low = 0;
+    regs[r].high = count - 1;
+    return 0;
 }
 
 /* reg NAME : LOW..HIGH = NUMBER     or     reg NAME : bool = true/false */
@@ -254,10 +329,15 @@ int parseReg(void) {
         printf("error: line %d: too many registers (max %d)\n", line, MAX_REGS);
         return 1;
     }
+    if (findValue(tokens[pos].text) != -1) {
+        printf("error: line %d: '%s' is already used as a named value\n", line, tokens[pos].text);
+        return 1;
+    }
     Reg *r = &regs[regCount];                    /* r points to the new register */
     strcpy(r->name, tokens[pos].text);
     r->line = line;
     r->isMatch = 0;
+    r->isEnum = 0;
     pos++;
 
     /* the : */
@@ -268,8 +348,12 @@ int parseReg(void) {
     }
     pos++;
 
-    /* the type: bool  or  LOW..HIGH */
-    if (isWord("bool")) {
+    /* the type: bool  or  LOW..HIGH  or  {name, name, ...} */
+    if (isSymbol("{")) {                         /* EXTENSION 3: named values */
+        r->isBool = 0;
+        if (parseValueList(regCount, line)) return 1;
+    }
+    else if (isWord("bool")) {
         r->isBool = 1;
         r->low = 0;
         r->high = 1;
@@ -298,7 +382,7 @@ int parseReg(void) {
         }
     }
     else {
-        printf("error: line %d: expected 'bool' or a range like 0..3 but found '%s'\n",
+        printf("error: line %d: expected 'bool', a range like 0..3 or a list like {a, b} but found '%s'\n",
                line, describe());
         return 1;
     }
@@ -312,7 +396,16 @@ int parseReg(void) {
     pos++;
 
     /* the starting value */
-    if (r->isBool) {
+    if (r->isEnum) {                             /* EXTENSION 3: one of the names in the list */
+        int v = findValue(tokens[pos].text);
+        if (tokens[pos].type != TOK_WORD || v == -1 || valueReg[v] != regCount) {
+            printf("error: line %d: '%s' must start as one of its own named values, not '%s'\n",
+                   line, r->name, describe());
+            return 1;
+        }
+        r->start = valueNumber[v];
+    }
+    else if (r->isBool) {
         if (isWord("true"))       r->start = 1;
         else if (isWord("false")) r->start = 0;
         else {
@@ -532,10 +625,15 @@ int parseMatch(void) {
         printf("error: line %d: too many registers (max %d)\n", line, MAX_REGS);
         return 1;
     }
+    if (findValue(tokens[pos].text) != -1) {
+        printf("error: line %d: '%s' is already used as a named value\n", line, tokens[pos].text);
+        return 1;
+    }
     Reg *r = &regs[regCount];
     strcpy(r->name, tokens[pos].text);
     r->line = line;
     r->isMatch = 1;
+    r->isEnum = 0;
     r->isBool = 1;                               /* it works like a bool in expressions */
     r->low = 0;
     r->high = 1;
@@ -585,6 +683,23 @@ void printReg(int k) {
 
 #define TYPE_NUMBER 0
 #define TYPE_BOOL   1
+#define TYPE_VALUES 2            /* EXTENSION 3: the named values of register r have type TYPE_VALUES + r */
+
+/* the type of register r */
+int regType(int r) {
+    if (regs[r].isBool) return TYPE_BOOL;
+    if (regs[r].isEnum) return TYPE_VALUES + r;
+    return TYPE_NUMBER;
+}
+
+/* describes a type in words, for error messages */
+const char *typeName(int type) {
+    static char text[MAX_TEXT + 30];
+    if (type == TYPE_NUMBER) return "a number";
+    if (type == TYPE_BOOL)   return "true/false";
+    sprintf(text, "a value of '%s'", regs[type - TYPE_VALUES].name);
+    return text;
+}
 
 int handlerPos[26];          /* where each letter's block starts in the token list (-1 = no handler) */
 
@@ -622,11 +737,17 @@ int parsePrimary(int *type) {
     }
     else if (tokens[pos].type == TOK_WORD) {
         int r = findReg(tokens[pos].text);
-        if (r == -1) {
+        int v = findValue(tokens[pos].text);
+        if (r != -1) {
+            *type = regType(r);                  /* a register */
+        }
+        else if (v != -1) {
+            *type = TYPE_VALUES + valueReg[v];   /* EXTENSION 3: a named value, like green */
+        }
+        else {
             printf("error: line %d: register '%s' is not declared\n", line, tokens[pos].text);
             return 1;
         }
-        *type = regs[r].isBool ? TYPE_BOOL : TYPE_NUMBER;
         pos++;
     }
     else if (isSymbol("(")) {
@@ -670,7 +791,8 @@ int parseSum(int *type) {
         int right;
         if (parseUnary(&right)) return 1;
         if (*type != TYPE_NUMBER || right != TYPE_NUMBER) {
-            printf("error: line %d: '%c' needs numbers, not true/false\n", line, op);
+            printf("error: line %d: '%c' needs numbers, not %s\n", line, op,
+                   typeName(*type != TYPE_NUMBER ? *type : right));
             return 1;
         }
         *type = TYPE_NUMBER;
@@ -691,12 +813,14 @@ int parseCompare(int *type) {
         if (parseSum(&right)) return 1;
         if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
             if (*type != right) {                /* == and != : both sides the same type */
-                printf("error: line %d: '%s' compares a number with true/false\n", line, op);
+                printf("error: line %d: '%s' compares %s with ", line, op, typeName(*type));
+                printf("%s\n", typeName(right));
                 return 1;
             }
         }
         else if (*type != TYPE_NUMBER || right != TYPE_NUMBER) {
-            printf("error: line %d: '%s' needs numbers, not true/false\n", line, op);
+            printf("error: line %d: '%s' needs numbers, not %s\n", line, op,
+                   typeName(*type != TYPE_NUMBER ? *type : right));
             return 1;
         }
         *type = TYPE_BOOL;
@@ -765,6 +889,11 @@ int parseAssignment(void) {
                line, tokens[pos].text, regs[r].name);
         return 1;
     }
+    if (!isSymbol("=") && regs[r].isEnum) {
+        printf("error: line %d: '%s' only works on number registers, and '%s' holds named values\n",
+               line, tokens[pos].text, regs[r].name);
+        return 1;
+    }
     pos++;                                   /* skip the =, += or -= */
 
     int type;
@@ -776,9 +905,14 @@ int parseAssignment(void) {
                line, regs[r].name);
         return 1;
     }
-    if (!regs[r].isBool && type != TYPE_NUMBER) {
-        printf("error: line %d: cannot assign true/false to number register '%s'\n",
-               line, regs[r].name);
+    if (!regs[r].isBool && !regs[r].isEnum && type != TYPE_NUMBER) {
+        printf("error: line %d: cannot assign %s to number register '%s'\n",
+               line, typeName(type), regs[r].name);
+        return 1;
+    }
+    if (regs[r].isEnum && type != regType(r)) {  /* EXTENSION 3: only its own named values */
+        printf("error: line %d: cannot assign %s to '%s', which holds named values\n",
+               line, typeName(type), regs[r].name);
         return 1;
     }
     return 0;
@@ -1067,6 +1201,11 @@ int runPrimary(void) {
         return v;
     }
     int r = findReg(tokens[pos].text);           /* a register name: its current value */
+    if (r == -1) {                               /* EXTENSION 3: a named value: its number */
+        int v = findValue(tokens[pos].text);
+        pos++;
+        return valueNumber[v];
+    }
     pos++;
     return vals[r];
 }
@@ -1240,6 +1379,8 @@ void printVals(void) {
     for (int r = 0; r < regCount; r++) {
         if (regs[r].isBool) {
             printf(" %s=%s", regs[r].name, vals[r] ? "true" : "false");
+        } else if (regs[r].isEnum) {
+            printf(" %s=%s", regs[r].name, nameOfValue(r, vals[r]));
         } else {
             printf(" %s=%d", regs[r].name, vals[r]);
         }
@@ -1383,6 +1524,8 @@ void writeVals(FILE *out, int s) {
         if (r > 0) fprintf(out, " ");
         if (regs[r].isBool) {
             fprintf(out, "%s=%s", regs[r].name, states[s][r] ? "true" : "false");
+        } else if (regs[r].isEnum) {
+            fprintf(out, "%s=%s", regs[r].name, nameOfValue(r, states[s][r]));   /* EXTENSION 3 */
         } else {
             fprintf(out, "%s=%d", regs[r].name, states[s][r]);
         }

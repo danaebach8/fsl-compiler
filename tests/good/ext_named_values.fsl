@@ -1,0 +1,12 @@
+# EXTENSION 3: a register with named values
+machine namedvalues
+reg color : {red, yellow, green} = red
+reg cars : 0..2 = 0
+on t {
+  if color == red { color = green }
+  else if color == green { color = yellow }
+  else { color = red }
+}
+on c { if color == green { cars += 1 } }
+run "tcctct"
+assert final color == red && cars == 2

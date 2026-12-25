@@ -1,0 +1,4 @@
+machine m
+reg c : {red, green} = red
+reg d : {up, down} = up
+on a { c = up }

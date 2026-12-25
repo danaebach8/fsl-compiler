@@ -1,0 +1,3 @@
+machine m
+reg c : {red, green} = red
+on a { c = 1 }

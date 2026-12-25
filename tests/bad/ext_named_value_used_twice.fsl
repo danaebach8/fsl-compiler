@@ -1,0 +1,3 @@
+machine m
+reg c : {red, green} = red
+reg d : {green, blue} = blue
