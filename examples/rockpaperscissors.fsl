@@ -1,0 +1,52 @@
+# rockpaperscissors.fsl - two players play rock-paper-scissors, first to 2 wins.
+# r = rock, p = paper, s = scissors. Player one moves, then player two,
+# then player one again, and so on. After a game is won, moves do nothing.
+# (At the end of each round the machine forgets player one's move, so the
+# compiler doesn't need a separate state for every old move.)
+# Shows: named values, else if, +=, the run line with repeat
+
+machine rockpaperscissors
+reg turn : {one, two} = one
+reg first : {rock, paper, scissors} = rock
+reg winsOne : 0..2 = 0
+reg winsTwo : 0..2 = 0
+
+on r {
+  if winsOne < 2 && winsTwo < 2 {
+    if turn == one { first = rock; turn = two }
+    else {                                   # player two played rock
+      if first == paper { winsOne += 1 }     # paper beats rock
+      else if first == scissors { winsTwo += 1 }   # rock beats scissors
+      first = rock      # forget the move, so old moves don't make extra states
+      turn = one
+    }
+  }
+}
+on p {
+  if winsOne < 2 && winsTwo < 2 {
+    if turn == one { first = paper; turn = two }
+    else {                                   # player two played paper
+      if first == scissors { winsOne += 1 }  # scissors beats paper
+      else if first == rock { winsTwo += 1 } # paper beats rock
+      first = rock      # forget the move, so old moves don't make extra states
+      turn = one
+    }
+  }
+}
+on s {
+  if winsOne < 2 && winsTwo < 2 {
+    if turn == one { first = scissors; turn = two }
+    else {                                   # player two played scissors
+      if first == rock { winsOne += 1 }      # rock beats scissors
+      else if first == paper { winsTwo += 1 }   # scissors beats paper
+      first = rock      # forget the move, so old moves don't make extra states
+      turn = one
+    }
+  }
+}
+
+# round 1: rock vs scissors (one wins), round 2: paper vs paper (tie),
+# round 3: scissors vs rock (two wins), round 4: paper vs rock (one wins the game),
+# then two more moves that do nothing because the game is over
+run "rs" "pp" "sr" "pr" repeat 2 { "s" }
+assert final winsOne == 2 && winsTwo == 1

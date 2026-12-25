@@ -1,0 +1,25 @@
+# doorlock.fsl - a door with a keypad.
+# Buttons a, b, c, d are the keypad, and l locks the door again.
+# The door opens only when the last four buttons were a, b, c, d.
+# A wrong code sets off the alarm, and a correct code turns it off.
+# Shows: a match pattern, named values, else if
+
+machine doorlock
+reg door : {locked, open} = locked
+reg alarm : bool = false
+match code /.*abcd/
+
+on d {
+  if code {
+    door = open
+    alarm = false
+  }
+  else if door == locked {
+    alarm = true
+  }
+}
+on l { door = locked }
+
+# a wrong try, then the right code, then lock it again, then the code again
+run "bbad" "abcd" "l" "xabcd"
+assert final door == open && !alarm

@@ -1,0 +1,19 @@
+# elevator.fsl - an elevator in a building with 4 floors (0 to 3).
+# u = go up one floor, d = go down one floor, o = open the doors, c = close them.
+# It only moves when the doors are closed, and it never goes past the top
+# or bottom floor.
+# Shows: number ranges, += and -=, named values, conditions with &&
+
+machine elevator
+reg floor : 0..3 = 0
+reg doors : {closed, open} = closed
+
+on u { if doors == closed && floor < 3 { floor += 1 } }
+on d { if doors == closed && floor > 0 { floor -= 1 } }
+on o { doors = open }
+on c { doors = closed }
+
+# up to the top (the extra u does nothing), open, try to go down (it can't),
+# close, go down twice
+run repeat 4 { "u" } "o" "d" "c" "dd"
+assert final floor == 1 && doors == closed
